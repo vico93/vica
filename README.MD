@@ -123,7 +123,7 @@ node bot.js
 
 * **Chatbot com IA:** Responde a menções e replies com contexto de conversa, function calling e visão nativa.
 * **Sistema de Níveis (XP):** Ganho de XP por mensagem e por voz, com ranking, multiplicadores por cargo e mensagens de level up configuráveis.
-* **Ferramentas da IA:** Consultas de agenda, ranking e embeds, mais leitura do anexo de texto selecionado se `read_text_attachment` estiver em `data/tools.json`. Moderação continua nos comandos do Discord. Criação de eventos, transcrição, OCR e geração de imagens ficam fora do chat com IA nesta versão.
+* **Ferramentas da IA:** Consultas de agenda, ranking e embeds, mais leitura do anexo de texto selecionado se `read_text_attachment` estiver em `data/tools.json`. Moderação continua nos comandos do Discord. Criação de eventos, OCR e geração de imagens ficam fora do chat com IA nesta versão.
 * **Memórias:** Fatos sobre você são salvos por servidor com `/memoria` e podem aparecer nas respostas se você optar por compartilhá-los.
 * **Configuração via Discord:** Comandos dedicados para gerenciar canais, mensagens de entrada/saída, macros, triggers e blacklists sem reiniciar o bot.
 * **Blacklists:** Comandos para impedir o chatbot (`/chat_blacklist`) ou o sistema de XP (`/rank_blacklist`) de funcionar em canais específicos.

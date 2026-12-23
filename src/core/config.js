@@ -173,7 +173,7 @@ function getMergedModelMap(primaryProvider, rawModels = {}) {
     default: defaultModel,
   };
 
-  for (const capability of ['transcriptions', 'imagegen']) {
+  for (const capability of ['imagegen']) {
     mergedModels[capability] = mergeModelConfig(defaultModel, normalizeModelSection(rawModels[capability]));
   }
 

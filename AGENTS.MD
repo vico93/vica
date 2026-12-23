@@ -55,7 +55,6 @@ vica/
 │   │   ├── tool_loader.js    # Loads data/tools.json and executes tool calls
 │   │   ├── mcp_client.js     # MCP client (stdio and http transports)
 │   │   ├── static_data.js    # Loads perguntas.txt and system_prompt.txt
-│   │   └── transcriber.js    # Audio transcription
 │   ├── discord/
 │   │   ├── discord_interaction.js  # Safe reply/defer helpers with retries
 │   │   ├── tagParser.js            # SGML tag parsing/stripping
@@ -216,7 +215,7 @@ Reads `config.toml` from the repository root, parses it with `toml` and normaliz
 - `config.discord.token` / `config.discord.clientId`
 - `config.ai_provider` - primary provider (`base_url`, `api_key`, `model`, `headers`)
 - `config.settings` (alias `config.ai_settings`) - normalized AI settings
-- `config.getModelConfig(capability)` - merged model config for `default`, `transcriptions` or `imagegen`
+- `config.getModelConfig(capability)` - merged model config for `default` or `imagegen`
 - `config.resolveToolModelConfig(toolDefinition, fallbackCapability)` - merges a tool `runtime` block over a capability
 
 ### Database Module ([`src/core/database.js`](src/core/database.js:1))
@@ -246,7 +245,6 @@ Handles the OpenAI-compatible API integration with retry logic.
 - `gerarComentarioViaAPI()`: Summary/comment generation
 - `gerarMensagemBemVindoViaAPI()`: Welcome/leave/kick/ban/up_role messages
 - `gerarEmbedding()`: Create text embeddings
-- `transcribeAudio()`: Transcribe audio files
 
 **Best Practices**:
 - Implement retry logic for API failures (use `withRetries`)
@@ -269,10 +267,6 @@ Dynamic tool loading from `data/tools.json`, MCP server lifecycle and tool call 
 ### Static Data Module ([`src/ai/static_data.js`](src/ai/static_data.js:1))
 
 Loads `data/perguntas.txt` and `data/system_prompt.txt` at import time. Note that this happens synchronously on `require`, so the files must exist or the process throws.
-
-### Transcriber Module ([`src/ai/transcriber.js`](src/ai/transcriber.js:1))
-
-Audio transcription via the API's transcription endpoint.
 
 ### Channel Context Module ([`src/discord/channel_context.js`](src/discord/channel_context.js:1))
 
@@ -350,7 +344,7 @@ Tools may override the model used for their own API calls with a `runtime` block
 "runtime": { "model": "provider/model-name" }
 ```
 
-Available implementations: `audio_transcription`, `discord_calendar`, `discord_embed`, `discord_guild_management`, `extract_document_text`, `image_generation`, `read_text_attachment`.
+Available implementations: `discord_calendar`, `discord_embed`, `discord_guild_management`, `extract_document_text`, `image_generation`, `read_text_attachment`.
 
 ---
 
