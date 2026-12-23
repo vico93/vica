@@ -1,109 +1,54 @@
 /*
 ** caminho: src/discord/video_frame.js
-** últimaMod: 2026-03-17 18:51
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: GPT-5.4
-** modificações: Adição de suporte a múltiplos formatos de vídeo, melhorias na extração do frame usando ffmpeg, tratamento de erros mais robusto e limpeza de arquivos temporários. Conversão para CommonJS.
+** colaboração: GPT-5.4, GPT-6.3 Astra
 */
 
-const fs = require('fs');
-const path = require('path');
-const https = require('https');
-const { execFile } = require('child_process');
-
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { pipeline } = require('node:stream/promises');
 const config = require('../core/config');
+const { getDiscordAttachment, boundedBytes } = require('./attachment_download');
 
+const exec = promisify(execFile);
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']);
+let extracting = false;
 
 function isVideoAttachment(attachment) {
-  if (!attachment) return false;
-  if (attachment.contentType?.startsWith('video/')) return true;
-
-  const fileName = (attachment.name || '').toLowerCase();
-  return VIDEO_EXTENSIONS.has(path.extname(fileName));
+    return Boolean(attachment && (attachment.contentType?.startsWith('video/') ||
+        VIDEO_EXTENSIONS.has(path.extname((attachment.name || '').toLowerCase()))));
 }
 
-async function downloadToFile(url, targetPath) {
-  await new Promise((resolve, reject) => {
-    const file = fs.createWriteStream(targetPath);
-    https.get(url, (response) => {
-      if (response.statusCode && response.statusCode >= 400) {
-        file.close(() => fs.unlink(targetPath, () => {}));
-        return reject(new Error(`Falha no download do vídeo: HTTP ${response.statusCode}`));
-      }
-
-      response.pipe(file);
-      file.on('finish', () => file.close(resolve));
-    }).on('error', (error) => {
-      file.close(() => fs.unlink(targetPath, () => {}));
-      reject(error);
-    });
-  });
-}
-
-async function extractFirstFrameFromVideo(videoUrl) {
-  if (!videoUrl) return null;
-
-  const tmpDir = path.join(__dirname, '..', '..', 'tmp');
-  if (!fs.existsSync(tmpDir)) {
-    fs.mkdirSync(tmpDir, { recursive: true });
-  }
-
-  const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const inputFile = path.join(tmpDir, `video_${timestamp}`);
-  const outputFile = path.join(tmpDir, `video_frame_${timestamp}.png`);
-  const ffmpegPath = config.ffmpeg_path || 'ffmpeg';
-
-  try {
-    await downloadToFile(videoUrl, inputFile);
-
-    await new Promise((resolve, reject) => {
-      execFile(
-        ffmpegPath,
-        ['-y', '-i', inputFile, '-frames:v', '1', '-update', '1', outputFile],
-        (error, stdout, stderr) => {
-          if (error) {
-            console.error('[VIDEO][FFMPEG] Erro ao extrair frame:', error.message);
-            if (stderr) {
-              console.error('[VIDEO][FFMPEG] Stderr:', stderr);
-            }
-            return reject(error);
-          }
-
-          if (stdout) {
-            console.log('[VIDEO][FFMPEG] Stdout:', stdout);
-          }
-          if (stderr) {
-            console.log('[VIDEO][FFMPEG] Log:', stderr);
-          }
-          resolve();
-        }
-      );
-    });
-
-    const frameBuffer = await fs.promises.readFile(outputFile);
-    if (!frameBuffer.length) {
-      throw new Error('Frame extraído do vídeo está vazio.');
+async function extractFirstFrameFromVideo(videoUrl, signal) {
+    if (!videoUrl || extracting) return null;
+    extracting = true;
+    let dir;
+    try {
+        dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vica-frame-'));
+        const input = path.join(dir, 'video');
+        const output = path.join(dir, 'frame.png');
+        const response = await getDiscordAttachment(videoUrl, MAX_VIDEO_BYTES, signal);
+        await pipeline(boundedBytes(response.body, MAX_VIDEO_BYTES), fs.createWriteStream(input), { signal });
+        await exec(config.ffmpeg_path || 'ffmpeg', ['-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file',
+            '-threads', '1', '-i', input, '-vf', "scale='min(1024,iw)':-2", '-frames:v', '1', '-update', '1', output],
+        { signal, timeout: 15000, windowsHide: true });
+        const frame = await fs.promises.readFile(output);
+        return frame.length ? `data:image/png;base64,${frame.toString('base64')}` : null;
+    } catch (error) {
+        signal?.throwIfAborted();
+        console.warn('[VIDEO][WARN] Could not create a frame:', error.code || error.name);
+        return null;
+    } finally {
+        if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(error => {
+            console.warn('[VIDEO][WARN] Could not clean up a frame:', error.code || error.name);
+        });
+        extracting = false;
     }
-
-    return `data:image/png;base64,${frameBuffer.toString('base64')}`;
-  } catch (error) {
-    console.warn('[VIDEO] Falha ao extrair primeiro frame:', error.message);
-    return null;
-  } finally {
-    for (const filePath of [inputFile, outputFile]) {
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath);
-        } catch {
-          // ignore cleanup errors
-        }
-      }
-    }
-  }
 }
 
-module.exports = {
-  isVideoAttachment,
-  extractFirstFrameFromVideo
-};
+module.exports = { isVideoAttachment, extractFirstFrameFromVideo, MAX_VIDEO_BYTES };

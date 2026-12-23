@@ -1,8 +1,8 @@
 /*
 ** caminho: src/tools/discord_embed.js
-** últimaMod: 2026-05-04
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: OpenCode (GPT-5.3-Codex)
+** colaboração: OpenCode (GPT-5.3-Codex), GPT-6.3 Astra
 */
 
 /**
@@ -10,10 +10,6 @@
  * Useful as a fallback when fetch fails to retrieve content from a URL,
  * since Discord may have already generated an embed with metadata.
  */
-
-function isValidDiscordId(id) {
-    return typeof id === 'string' && /^\d{17,19}$/.test(id);
-}
 
 function normalizeString(value) {
     if (typeof value !== 'string') {
@@ -71,34 +67,11 @@ function extractEmbedData(embed) {
 }
 
 async function execute(args, context) {
-    const messageId = normalizeString(args?.message_id);
+    const messageId = normalizeString(args?.message_id) || context?.sourceMessageId;
     const limit = clampInteger(args?.limit, 10, 1, 10);
-
-    // Resolve message ID: use provided, or fall back to source message from context
-    let targetMessageId = messageId;
-    if (!targetMessageId && context?.sourceMessageId) {
-        targetMessageId = normalizeString(context.sourceMessageId);
-    }
-
-    // Resolve channel: from context
-    const channel = context?.channel;
-    if (!channel?.messages?.fetch) {
-        return {
-            success: false,
-            error: 'Canal não disponível no contexto.'
-        };
-    }
-
-    // Fetch the message
-    let targetMessage;
-    try {
-        targetMessage = await channel.messages.fetch(targetMessageId);
-    } catch (error) {
-        console.error(`[TOOLS][DISCORD_EMBED][ERROR] Falha ao buscar mensagem ${targetMessageId}:`, error.message);
-        return {
-            success: false,
-            error: `Mensagem não encontrada ou sem permissão de acesso. (ID: ${targetMessageId})`
-        };
+    const targetMessage = context?.allowedMessages?.get(messageId);
+    if (!context?.canReadSourceHistory || !targetMessage) {
+        return { success: false, error: 'A mensagem não está disponível nesta conversa.' };
     }
 
     // Check for embeds

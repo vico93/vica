@@ -1,8 +1,8 @@
 /*
 ** caminho: src/core/config.js
-** últimaMod: 2026-10-09 01:17
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Muse Spark
+** colaboração: Muse Spark, GPT-6.3 Astra
 */
 
 const fs = require('fs');
@@ -86,21 +86,6 @@ function mergeModelConfig(defaultConfig, overrideConfig = {}) {
   };
 }
 
-function normalizeTokenizerStrategy(value) {
-  const normalized = normalizeString(value).toLowerCase();
-
-  if (normalized === 'zai' || normalized === 'openrouter') {
-    return normalized;
-  }
-
-  // Backwards compat: boolean true maps to 'zai'
-  if (value === true) {
-    return 'zai';
-  }
-
-  return 'none';
-}
-
 function normalizeAISettings(settings = {}) {
   const sendSystemPrompt = normalizeBoolean(
     settings.send_system_prompt,
@@ -130,16 +115,12 @@ function normalizeAISettings(settings = {}) {
     rateLimitMs,
     maxTokens,
     maxToolTurns,
+    maxToolCalls: Math.min(20, Math.max(1, normalizeInteger(settings.max_tool_calls, 6))),
+    requestTimeoutMs: Math.min(180000, Math.max(1000, normalizeInteger(settings.request_timeout_ms, 45000))),
     maxToolResultChars,
     max_search_calls_per_response: maxSearchCallsPerResponse,
     maxSearchCallsPerResponse,
-    mcpToolTimeoutMs,
-    memoryStrictMode: normalizeBoolean(settings.memoryStrictMode, false),
-    channelContextEnabled: normalizeBoolean(settings.channelContextEnabled, true),
-    channelContextTtlMinutes: normalizeInteger(settings.channelContextTtlMinutes, 30),
-    channelContextMaxChars: normalizeInteger(settings.channelContextMaxChars, 400),
-    channelContextReevalEvery: normalizeInteger(settings.channelContextReevalEvery, 3),
-    // useTokenizer removed – o OpenRouter free tem limite de 200k tokens
+    mcpToolTimeoutMs: Math.min(180000, Math.max(1000, mcpToolTimeoutMs)),
   };
 }
 
@@ -168,11 +149,14 @@ function getToolRuntimeConfig(toolDefinition = {}) {
 }
 
 function getPrimaryProviderConfig(parsed = {}) {
-  return normalizeModelSection(
-    parsed.ai_provider
+  const section = parsed.ai_provider
     || parsed.aiProvider
-    || parsed.models?.default
-  );
+    || parsed.models?.default;
+  const api = normalizeString(section?.api) || 'chat_completions';
+  if (api !== 'chat_completions' && api !== 'responses') {
+    throw new Error('Configuração inválida: ai_provider.api deve ser "chat_completions" ou "responses".');
+  }
+  return { ...normalizeModelSection(section), api };
 }
 
 function getMergedModelMap(primaryProvider, rawModels = {}) {
@@ -180,8 +164,7 @@ function getMergedModelMap(primaryProvider, rawModels = {}) {
 
   // api_key is optional for the main provider: some free providers
   // (e.g. Hugging Face free endpoints, OpenCode Zen) require no auth.
-  // Other capabilities and tool runtimes still require a key (see
-  // oai_interface.getModelConfig and each tool's own validation).
+  // Older media handlers validate their own credentials.
   if (!defaultModel.base_url || !defaultModel.model) {
     throw new Error('Configuração inválida em config.toml: [ai_provider] precisa definir base_url e model. (api_key é opcional: deixe vazio para provedores que não exigem autenticação.)');
   }

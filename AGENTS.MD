@@ -34,7 +34,7 @@ This document provides guidelines for AI agents working on the Vica Discord bot 
 - OpenAI-compatible Chat Completions API (any provider exposing `/v1`)
 - Model Context Protocol (MCP)
 - SQLite via `better-sqlite3`
-- Node.js 20+ (developed on Node 24)
+- Node.js 26.x by default; 24.x is also supported.
 
 ---
 
@@ -408,7 +408,7 @@ MCP servers are managed in [`bot.js`](bot.js:1):
 
 ### Troubleshooting
 
-Failing MCP servers do **not** crash the bot: `startMCPServers()` catches errors per server and continues. The side effect is silent degradation, where a tool simply does not exist for the model. Always check `[TOOL_LOADER]` logs after startup.
+Failing MCP servers do **not** crash the bot: `startMCPServers()` catches errors per server and logs the count started out of the count configured. For an HTTP startup failure, `node scripts/diagnose_mcp.js <server>` probes `initialize`; add `--http1` to compare with the core HTTP/1.1 client.
 
 - Verify the command (`npx`, `uvx`) is on the system PATH
 - Avoid absolute paths tied to a specific machine (for example `/home/vico/.local/bin/uvx`)
@@ -682,7 +682,7 @@ Test with normal queries, ambiguous queries, malicious inputs, very long inputs,
 
 ### Environment
 
-- **Host**: Debian 12 VPS with Node.js 24
+- **Host**: Debian 12 VPS with Node.js 26
 - **Future target**: Raspberry Pi 3B+ (prefer the 64-bit Raspberry Pi OS there)
 - **Service Manager**: systemd
 

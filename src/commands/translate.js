@@ -1,8 +1,8 @@
 /*
 ** caminho: src/commands/translate.js
-** últimaMod: 2026-02-03
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Gemini
+** colaboração: Gemini, GPT-6.3 Astra
 */
 
 /*
@@ -13,15 +13,20 @@
 
 const {
   SlashCommandBuilder,
+  InteractionContextType,
   MessageFlags
 } = require('discord.js');
 const database = require('../core/database');
 const oaiInterface = require('../ai/oai_interface');
+const { canReadHistory, isAiChannelBlocked } = require('../discord/chat_context');
+const { splitText } = require('../discord/text');
+const { silentMentions } = require('../discord/replies');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('translate')
     .setDescription('Traduz um bloco de mensagens recentes do canal')
+    .setContexts(InteractionContextType.Guild)
     .addIntegerOption(option =>
       option.setName('count')
         .setDescription('Quantidade de mensagens a traduzir (1 a 20)')
@@ -32,16 +37,19 @@ module.exports = {
   async execute(interaction) {
     console.log('[TRANSLATE][START] Comando iniciado');
 
-    // Acknowledge the interaction immediately
-    await interaction.deferReply();
-    
     const count = interaction.options.getInteger('count');
     const channel = interaction.channel;
     const guild = interaction.guild;
+    const isBlocked = () => isAiChannelBlocked(channel, database.chatbotCanalNaBlacklist);
+    if (isBlocked()) return interaction.reply({ content: 'O chatbot está desativado neste canal.', flags: MessageFlags.Ephemeral });
+    await interaction.deferReply();
 
     console.log(`[TRANSLATE][PARAMS] count=${count}, channel=${channel?.id}, guild=${guild?.id}`);
 
     try {
+      if (!await canReadHistory(channel, interaction.member)) {
+        return interaction.editReply({ content: 'Não posso ler o histórico deste canal para traduzir.' });
+      }
       /* --- BUSCAR HISTÓRICO DE MENSAGENS --- */
       // limit = count, offset = 0 (pegar as últimas X mensagens)
       const messageHistory = database.buscarHistoricoCanalRange(guild.id, channel.id, count, 0);
@@ -66,7 +74,7 @@ module.exports = {
       
       for (const record of messageHistory) {
         try {
-          const message = await channel.messages.fetch(record.message_id);
+          const message = await channel.messages.fetch({ message: record.message_id, force: true, cache: false });
           // Incluir mensagens de bots se não for o próprio comando ou mensagens de sistema
           // Mas geralmente queremos traduzir o que usuários falaram.
           // Vamos incluir tudo que tiver conteúdo de texto.
@@ -97,7 +105,6 @@ module.exports = {
       }
 
       /* --- VERIFICAR LIMITE DE CARACTERES --- */
-      const maxChars = 2000; // Limite seguro para output do Discord (embora possamos dividir)
       // O input pode ser maior que o output se for reduzido, mas tradução costuma manter tamanho.
       
       if (textToTranslate.length > 4000) { // Limite arbitrário para input da API
@@ -107,40 +114,18 @@ module.exports = {
       }
 
       /* --- GERAR TRADUÇÃO VIA API --- */
+      if (isBlocked()) return interaction.editReply({ content: 'O chatbot está desativado neste canal.' });
       const translation = await oaiInterface.gerarTraducao(textToTranslate);
 
       /* --- RESPONDER NO CANAL --- */
       const header = `🔄 **Tradução das últimas ${messages.length} mensagens:**\n\n`;
-      const fullResponse = header + translation;
-
-      // Dividir se necessário (limite de 2000 chars do Discord)
-      if (fullResponse.length > 2000) {
-        const chunks = [];
-        let currentChunk = '';
-        
-        // Simples divisão por linhas para não quebrar markdown
-        const lines = fullResponse.split('\n');
-        
-        for (const line of lines) {
-          if ((currentChunk + line + '\n').length > 2000) {
-            chunks.push(currentChunk);
-            currentChunk = line + '\n';
-          } else {
-            currentChunk += line + '\n';
-          }
-        }
-        if (currentChunk) chunks.push(currentChunk);
-
-        await interaction.editReply(chunks[0]);
-        for (let i = 1; i < chunks.length; i++) {
-          await channel.send(chunks[i]);
-        }
-      } else {
-        await interaction.editReply(fullResponse);
-      }
+      if (isBlocked()) return interaction.editReply({ content: 'O chatbot está desativado neste canal.' });
+      const [first, ...rest] = splitText(header + translation);
+      await interaction.editReply({ content: first, allowedMentions: silentMentions });
+      for (const content of rest) await channel.send({ content, allowedMentions: silentMentions });
 
     } catch (error) {
-      console.error('[TRANSLATE][ERROR] Erro ao executar comando:', error);
+      console.error('[TRANSLATE][ERROR] Erro ao executar comando:', error.code || error.name);
       await interaction.editReply({
         content: '❌ Ocorreu um erro ao gerar a tradução.'
       });

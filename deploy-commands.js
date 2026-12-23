@@ -1,8 +1,8 @@
 /*
 **  caminho: deploy-commands.js
-**  últimaMod: 16/07/2025 22:28
+**  últimaMod: 2026-12-22 22:42
 **  autor: Vico
-**  colaboração: ChatGPT, Gemini, Kimi AI
+**  colaboração: ChatGPT, Gemini, Kimi AI, GPT-6.3 Astra
 */
 
 /*
@@ -16,7 +16,7 @@
 const { REST, Routes } = require('discord.js');
 const fs   = require('fs');
 const path = require('path');
-const args = require('minimist')(process.argv.slice(2));
+const args = require('minimist')(process.argv.slice(2), { string: ['guild'] });
 const config = require('./src/core/config');
 
 // ----------------------------------------------------------

@@ -1,8 +1,8 @@
 /*
 ** caminho: src/events/guildMemberUpdate.js
-** últimaMod: 2025-09-22 20:26
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Roo Sonic (xai/grok-code-fast-1), Claude, ChatGPT
+** colaboração: Roo Sonic (xai/grok-code-fast-1), Claude, ChatGPT, GPT-6.3 Astra
 */
 
 /*
@@ -150,23 +150,10 @@ module.exports = {
         console.log(`[ROLE-CONGRATS] Gerando parabéns para ${newMember.user.tag} no servidor ${newMember.guild.name} (cargo: ${roleName})`);
         let congratsMessage;
         try {
-          congratsMessage = await oai.gerarParabensCargoViaAPI(
-            guildId,
-            newMember.id,
-            replacedPrompt,
-            roleName
-          );
+          congratsMessage = await oai.gerarParabensCargoViaAPI(replacedPrompt);
         } catch (oaiError) {
           console.error('[ROLE-CONGRATS] Erro na API OpenAI, usando mensagem de fallback:', oaiError);
           congratsMessage = `🎉 Parabéns, <@${newMember.id}>, pelo novo cargo!`;
-          // Ainda tenta salvar memória
-          try {
-            const memoria = `Está no cargo ${roleName}`;
-            database.adicionarMemoriaUsuario(guildId, newMember.id, memoria, { createdAt: Date.now() });
-            console.log(`[ROLE-CONGRATS][MEM] Memória de fallback adicionada para usuário ${newMember.id}: ${memoria}`);
-          } catch (memError) {
-            console.error('[ROLE-CONGRATS][MEM] Erro ao salvar memória de fallback:', memError);
-          }
         }
         // Processa alias na mensagem final (caso a IA retorne alias)
         congratsMessage = processAliases(congratsMessage, {
@@ -175,7 +162,7 @@ module.exports = {
           role: role
         });
         console.log(`[ROLE-CONGRATS][DEBUG] Final congrats message: "${congratsMessage}"`);
-        await targetChannel.send(congratsMessage);
+        await targetChannel.send({ content: congratsMessage, allowedMentions: { parse: [], users: [newMember.id] } });
       }
 
     } catch (error) {

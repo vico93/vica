@@ -1,644 +1,207 @@
 /*
 ** caminho: src/ai/tool_loader.js
-** últimaMod: 2026-10-27 12:10
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Roo, ChatGPT (GPT-5), Claude Opus 4.6, pi
+** colaboração: Roo, ChatGPT (GPT-5), Claude Opus 4.6, pi, GPT 6.2 Astra, GPT-6.3 Astra
 */
 
-const fs = require('fs');
-const path = require('path');
-const config = require('../core/config');
-const mcpClient = require('./mcp_client');
+const fs = require('node:fs');
+const path = require('node:path');
+const Ajv = require('ajv');
+const Ajv2020 = require('ajv/dist/2020');
+const { connectMcp } = require('./mcp_client');
+const { readTextAttachment } = require('../discord/attachment_download');
 
-const MAX_SEARCH_CALLS_PER_RESPONSE = config.settings?.maxSearchCallsPerResponse ?? 2;
-
-// Cache para ferramentas carregadas
-let toolsCache = null;
-let toolsConfigPath = null;
-
-// Track running MCP servers
+const validatorOptions = { strict: false, validateFormats: false, logger: false };
+const ajv = new Ajv(validatorOptions);
+const ajv2020 = new Ajv2020(validatorOptions);
+const SAFE_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+const SNOWFLAKE = '^\\d{17,20}$';
+const RIVAL_TOOLS = ['web_search', 'news_aggregation', 'content_operations', 'research_topic', 'social_search',
+    'github_search', 'map_website', 'document_analysis', 'scientific_research'];
 const mcpServers = new Map();
+const textParameters = objectSchema({ start_line: { type: 'integer', minimum: 1 }, end_line: { type: 'integer', minimum: 1 } });
+let toolsConfig = null;
+let startPromise = null;
+let lifecycle = null;
 
-// Cache for MCP tools (to avoid repeated listTools calls)
-let mcpToolsCache = null;
-
-/**
- * Carrega o arquivo de configuração de ferramentas
- * @returns {Object} Configuração de ferramentas
- */
 function loadToolsConfig() {
-  if (toolsCache !== null) {
-    return toolsCache;
-  }
-
-  // Determina o caminho do arquivo de configuração
-  if (!toolsConfigPath) {
-    const configuredPath = config.ai_tools?.tools_file || 'data/tools.json';
-    toolsConfigPath = path.isAbsolute(configuredPath)
-      ? configuredPath
-      : path.join(__dirname, '..', '..', configuredPath);
-  }
-
-  try {
-    const configContent = fs.readFileSync(toolsConfigPath, 'utf-8');
-    toolsCache = JSON.parse(configContent);
-    console.log(`[TOOL_LOADER][INFO] Configuração de ferramentas carregada de ${toolsConfigPath}`);
-    return toolsCache;
-  } catch (error) {
-    console.error(`[TOOL_LOADER][ERRO] Falha ao carregar configuração de ferramentas:`, error.message);
-    return { tools: [] };
-  }
-}
-
-/**
- * Start MCP servers from configuration
- * @returns {Promise<void>}
- */
-async function startMCPServers() {
-  const config = loadToolsConfig();
-
-  if (!config.tools || !Array.isArray(config.tools)) {
-    return;
-  }
-
-  // Find all MCP server configurations
-  const mcpConfigs = config.tools.filter(tool => tool.type === 'mcp');
-
-  if (mcpConfigs.length === 0) {
-    console.log('[TOOL_LOADER][INFO] Nenhum servidor MCP configurado');
-    return;
-  }
-
-  console.log(`[TOOL_LOADER][INFO] Iniciando ${mcpConfigs.length} servidor(es) MCP`);
-
-  for (const mcpConfig of mcpConfigs) {
+    if (toolsConfig !== null) return toolsConfig;
+    const config = require('../core/config');
+    const filename = path.resolve(__dirname, '../..', config.ai_tools.tools_file);
     try {
-      console.log(`[TOOL_LOADER][INFO] Iniciando servidor MCP: ${mcpConfig.name}`);
-
-      // Start the MCP server
-      const server = await mcpClient.startServer(mcpConfig);
-
-      // Store server reference
-      mcpServers.set(mcpConfig.name, server);
-
-      console.log(`[TOOL_LOADER][INFO] Servidor MCP '${mcpConfig.name}' iniciado com sucesso`);
+        const parsed = JSON.parse(fs.readFileSync(filename, 'utf8'));
+        if (!Array.isArray(parsed.tools)) throw new TypeError('Expected a tools array.');
+        toolsConfig = parsed;
     } catch (error) {
-      console.error(`[TOOL_LOADER][ERRO] Falha ao iniciar servidor MCP '${mcpConfig.name}':`, error.message);
-      // Continue with other servers even if one fails
+        console.warn('[TOOL_LOADER][WARN] Could not load tool settings:', error.code || error.name);
+        toolsConfig = { tools: [] };
     }
-  }
+    return toolsConfig;
 }
 
-/**
- * Recarrega o cache de ferramentas (útil para desenvolvimento)
- */
-async function reloadTools() {
-  // Stop all MCP servers before reloading
-  await stopAllMCPServers();
-
-  // Clear caches
-  toolsCache = null;
-  mcpToolsCache = null;
-
-  console.log('[TOOL_LOADER][INFO] Cache de ferramentas recarregado');
-
-  // Restart MCP servers
-  await startMCPServers();
+function objectSchema(properties = {}, required = []) {
+    return { type: 'object', properties, required, additionalProperties: false };
 }
 
-/**
- * Obtém todas as ferramentas no formato OpenAI
- * @returns {Promise<Array>} Array de ferramentas no formato OpenAI
- */
-async function getOpenAITools({ excludeTools = [] } = {}) {
-  const config = loadToolsConfig();
-
-  if (!config.tools || !Array.isArray(config.tools)) {
-    console.warn('[TOOL_LOADER][WARN] Nenhuma ferramenta encontrada na configuração');
-    return [];
-  }
-
-  const excludeSet = new Set(
-    Array.isArray(excludeTools) ? excludeTools : []
-  );
-
-  const openaiTools = [];
-
-  // Process custom tools (with handler)
-  for (const tool of config.tools) {
-    // Skip MCP servers (they will be processed separately)
-    if (tool.type === 'mcp') {
-      continue;
+const discordTools = {
+    discord_calendar: {
+        description: 'Lista eventos agendados visíveis para quem chamou a Vica. Use action=list.',
+        parameters: objectSchema({ action: { const: 'list', type: 'string' } }, ['action']),
+        handler: '../tools/discord_calendar'
+    },
+    discord_guild_management: {
+        description: 'Consulta o ranking de XP. Use ranking, ou user_rank com o ID de um membro identificado.',
+        parameters: objectSchema({
+            action: { type: 'string', enum: ['ranking', 'user_rank'] },
+            target_user_id: { type: 'string', pattern: SNOWFLAKE },
+            limit: { type: 'integer', minimum: 1, maximum: 20 }
+        }, ['action']),
+        handler: '../tools/discord_guild_management'
+    },
+    get_message_embeds: {
+        description: 'Lê os embeds da mensagem selecionada ou de uma mensagem na cadeia de respostas desta conversa.',
+        parameters: objectSchema({ message_id: { type: 'string', pattern: SNOWFLAKE }, limit: { type: 'integer', minimum: 1, maximum: 10 } }),
+        handler: '../tools/discord_embed'
     }
-
-    // Skip excluded tools
-    if (excludeSet.size > 0 && excludeSet.has(tool.name)) {
-      console.log(`[TOOL_LOADER][INFO] Ferramenta '${tool.name}' excluída por filtro.`);
-      continue;
-    }
-
-    // If the tool has a type (native OpenAI tool like web_search), return as is
-    if (tool.type) {
-      console.log(`[TOOL_LOADER][INFO] Ferramenta nativa do OpenAI: ${tool.type}`);
-      openaiTools.push(tool);
-      continue;
-    }
-
-    // Otherwise, it's a custom tool with handler
-    openaiTools.push({
-      type: 'function',
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters
-      }
-    });
-  }
-
-  // Add MCP tools (filtered by excludeSet)
-  const mcpTools = await getMCPTools();
-  for (const mcpTool of mcpTools) {
-    if (excludeSet.size > 0 && excludeSet.has(mcpTool.function?.name)) {
-      console.log(`[TOOL_LOADER][INFO] Ferramenta MCP '${mcpTool.function?.name}' excluída por filtro.`);
-      continue;
-    }
-    openaiTools.push(mcpTool);
-  }
-
-  return openaiTools;
-}
-
-/**
- * Get all tools from MCP servers
- * @returns {Promise<Array>} Array of MCP tools in OpenAI function format
- */
-async function getMCPTools() {
-  // Return cached tools if available
-  if (mcpToolsCache !== null) {
-    return mcpToolsCache;
-  }
-
-  const mcpTools = [];
-
-  for (const [serverName, server] of mcpServers) {
-    try {
-      console.log(`[TOOL_LOADER][INFO] Listando ferramentas do servidor MCP: ${serverName}`);
-
-      // Get tools from the MCP server
-      const tools = await mcpClient.listTools(server);
-
-      // Add server metadata to each tool
-      const toolsWithMetadata = tools.map(tool => ({
-        ...tool,
-        _mcpServer: serverName
-      }));
-
-      mcpTools.push(...toolsWithMetadata);
-      console.log(`[TOOL_LOADER][INFO] ${tools.length} ferramenta(s) encontrada(s) no servidor '${serverName}'`);
-    } catch (error) {
-      console.error(`[TOOL_LOADER][ERRO] Falha ao listar ferramentas do servidor '${serverName}':`, error.message);
-    }
-  }
-
-  // Cache the results
-  mcpToolsCache = mcpTools;
-
-  return mcpTools;
-}
-
-/**
- * Obtém uma ferramenta específica pelo nome
- * @param {string} toolName - Nome da ferramenta
- * @returns {Promise<Object|null>} Definição da ferramenta ou null se não encontrada
- */
-async function getTool(toolName) {
-  const config = loadToolsConfig();
-
-  if (!config.tools || !Array.isArray(config.tools)) {
-    return null;
-  }
-
-  // First, check custom tools (skipping MCP server configs)
-  const customTool = config.tools.find(tool => tool.name === toolName && tool.type !== 'mcp');
-  if (customTool) {
-    return customTool;
-  }
-
-  // Then, check MCP tools by full prefixed name (e.g., "memory_create_entities")
-  const mcpTools = await getMCPTools();
-  const mcpTool = mcpTools.find(tool => tool.function?.name === toolName);
-  if (mcpTool) {
-    return mcpTool;
-  }
-
-  // Fallback: check MCP tools by original name (without server prefix)
-  // Allows direct calls to MCP tools without knowing the server prefix
-  // (e.g., "web_search" -> "rival_web_search")
-  const mcpToolByOriginalName = mcpTools.find(tool => {
-    const prefixedName = tool.function?.name || '';
-    // Extract original name: "rival_web_search" -> "web_search"
-    const underscoreIndex = prefixedName.indexOf('_');
-    if (underscoreIndex === -1) return false;
-    const originalName = prefixedName.slice(underscoreIndex + 1);
-    return originalName === toolName;
-  });
-
-  if (mcpToolByOriginalName) {
-    console.log(`[TOOL_LOADER][DEBUG] Resolved '${toolName}' to MCP tool '${mcpToolByOriginalName.function?.name}' (fallback by original name)`);
-    return mcpToolByOriginalName;
-  }
-
-  return null;
-}
-
-function isValidDiscordId(id) {
-  return typeof id === 'string' && /^\d{17,19}$/.test(id);
-}
-
-function normalizeString(value) {
-  if (typeof value !== 'string') {
-    return '';
-  }
-
-  return value.trim();
-}
-
-function getToolUsageState(context = {}) {
-  if (!context || typeof context !== 'object') {
-    return null;
-  }
-
-  if (!context.toolUsageState || typeof context.toolUsageState !== 'object') {
-    context.toolUsageState = {};
-  }
-
-  return context.toolUsageState;
-}
-
-function enforceConversationToolLimits(toolName, context = {}) {
-  const usageState = getToolUsageState(context);
-  if (!usageState) {
-    return { allowed: true };
-  }
-
-  // Limit web search tools (MCP tools are prefixed with the server name)
-  if (toolName.endsWith('_search')) {
-    const currentCount = Number.isInteger(usageState.webSearchCalls)
-      ? usageState.webSearchCalls
-      : 0;
-
-    if (currentCount >= MAX_SEARCH_CALLS_PER_RESPONSE) {
-      return {
-        allowed: false,
-        reason: `Limite de buscas por resposta atingido (${MAX_SEARCH_CALLS_PER_RESPONSE}). Use os resultados já obtidos ou informe o usuário.`
-      };
-    }
-
-    usageState.webSearchCalls = currentCount + 1;
-  }
-
-  // Limit fetch tools (MCP tools are prefixed with the server name)
-  if (toolName.endsWith('_fetch') || toolName.endsWith('_fetch_content')) {
-    const currentCount = Number.isInteger(usageState.fetchCalls)
-      ? usageState.fetchCalls
-      : 0;
-
-    if (currentCount >= MAX_SEARCH_CALLS_PER_RESPONSE) {
-      return {
-        allowed: false,
-        reason: `Limite de fetch por resposta atingido (${MAX_SEARCH_CALLS_PER_RESPONSE}). Use os resultados já obtidos ou tente get_message_embeds.`
-      };
-    }
-
-    usageState.fetchCalls = currentCount + 1;
-  }
-
-  return { allowed: true };
-}
-
-function containsToolPayloadMarkup(value) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return /<\/?\s*(arg_key|arg_value|tool_call)\s*>/i.test(value);
-}
-
-function sanitizeToolName(toolName) {
-  if (typeof toolName !== 'string') {
-    return '';
-  }
-
-  const trimmed = toolName.trim();
-  if (!trimmed) {
-    return '';
-  }
-
-  if (/^[a-zA-Z0-9_-]{1,80}$/.test(trimmed)) {
-    return trimmed;
-  }
-
-  const firstToken = trimmed.match(/[a-zA-Z][a-zA-Z0-9_-]{0,79}/);
-  return firstToken ? firstToken[0] : '';
-}
-
-function isMalformedToolName(rawToolName, normalizedToolName) {
-  if (typeof rawToolName !== 'string') {
-    return true;
-  }
-
-  const trimmed = rawToolName.trim();
-  if (!trimmed || !normalizedToolName) {
-    return true;
-  }
-
-  if (containsToolPayloadMarkup(trimmed)) {
-    return true;
-  }
-
-  return /[<>{}]/.test(trimmed);
-}
-
-function truncateForLog(value, maxLength = 140) {
-  if (typeof value !== 'string') {
-    return '[valor_invalido]';
-  }
-
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (!normalized) {
-    return '[vazio]';
-  }
-
-  if (normalized.length <= maxLength) {
-    return normalized;
-  }
-
-  return `${normalized.slice(0, maxLength - 3)}...`;
-}
-
-function normalizeStringArray(values, maxItems = 30, maxLength = 280) {
-  if (!Array.isArray(values)) {
-    return [];
-  }
-
-  const normalized = [];
-  for (const value of values) {
-    if (typeof value !== 'string') {
-      continue;
-    }
-
-    const trimmed = value.trim();
-    if (!trimmed) {
-      continue;
-    }
-
-    normalized.push(trimmed.slice(0, maxLength));
-    if (normalized.length >= maxItems) {
-      break;
-    }
-  }
-
-  return normalized;
-}
-
-/**
- * Executa uma ferramenta específica
- * @param {string} toolName - Nome da ferramenta
- * @param {Object} args - Argumentos para a ferramenta
- * @param {Object} context - Contexto adicional (client, guild, channel, etc.)
- * @returns {Promise<Object>} Resultado da execução da ferramenta
- */
-async function executeTool(toolName, args, context = {}) {
-  const normalizedToolName = sanitizeToolName(toolName);
-
-  if (isMalformedToolName(toolName, normalizedToolName)) {
-    const safeName = truncateForLog(toolName);
-    const error = `Nome de ferramenta invalido recebido do modelo: '${safeName}'`;
-    console.error(`[TOOL_LOADER][ERRO] ${error}`);
-    return {
-      success: false,
-      error: 'Nome de ferramenta invalido recebido do modelo.'
-    };
-  }
-
-  const tool = await getTool(normalizedToolName);
-
-  if (!tool) {
-    const error = `Ferramenta '${normalizedToolName}' não encontrada`;
-    console.error(`[TOOL_LOADER][ERRO] ${error}`);
-    return {
-      success: false,
-      error: error
-    };
-  }
-
-  const toolLimitCheck = enforceConversationToolLimits(normalizedToolName, context);
-  if (!toolLimitCheck.allowed) {
-    console.warn(`[TOOL_LOADER][WARN] Tool '${normalizedToolName}' bloqueada por limite de conversa: ${toolLimitCheck.reason}`);
-    return {
-      success: false,
-      error: toolLimitCheck.reason
-    };
-  }
-
-  // Check if it's an MCP tool
-  if (tool._mcpServer) {
-    return await executeMCPTool(normalizedToolName, args, tool._mcpServer, context);
-  }
-
-  // Check if it's a custom tool with handler
-  if (!tool.handler) {
-    const error = `Ferramenta '${normalizedToolName}' não possui handler definido`;
-    console.error(`[TOOL_LOADER][ERRO] ${error}`);
-    return {
-      success: false,
-      error: error
-    };
-  }
-
-  try {
-    // Resolve o caminho do handler relativo ao diretório raiz do projeto
-    const handlerPath = path.join(__dirname, '..', '..', tool.handler);
-
-    // Carrega o handler dinamicamente
-    const handler = require(handlerPath);
-
-    if (typeof handler.execute !== 'function') {
-      const error = `Handler da ferramenta '${normalizedToolName}' não possui função execute`;
-      console.error(`[TOOL_LOADER][ERRO] ${error}`);
-      return {
-        success: false,
-        error: error
-      };
-    }
-
-    // Executa o handler
-    const result = await handler.execute(args, {
-      ...context,
-      toolDefinition: tool
-    });
-
-    return {
-      success: true,
-      result: result
-    };
-  } catch (error) {
-    console.error(`[TOOL_LOADER][ERRO] Erro ao executar ferramenta '${normalizedToolName}':`, error.message);
-    return {
-      success: false,
-      error: error.message
-    };
-  }
-}
-
-/**
- * Execute an MCP tool
- * @param {string} toolName - Name of the tool
- * @param {Object} args - Arguments for the tool
- * @param {string} serverName - Name of the MCP server
- * @returns {Promise<Object>} Result of the tool execution
- */
-async function executeMCPTool(toolName, args, serverName, context = {}) {
-  const server = mcpServers.get(serverName);
-
-  if (!server) {
-    const error = `Servidor MCP '${serverName}' não encontrado`;
-    console.error(`[TOOL_LOADER][ERRO] ${error}`);
-    return {
-      success: false,
-      error: error
-    };
-  }
-
-  try {
-    // Call the MCP tool
-    const result = await mcpClient.callTool(server, toolName, args);
-
-    // Return consistent format
-    return {
-      success: !result.isError,
-      result: result.content || result,
-      error: result.isError ? result.content : null
-    };
-  } catch (error) {
-    console.error(`[TOOL_LOADER][ERRO] Erro ao executar ferramenta MCP '${toolName}':`, error.message);
-    return {
-      success: false,
-      error: error.message
-    };
-  }
-}
-
-/**
- * Processa múltiplas chamadas de ferramentas de uma resposta da API
- * @param {Array} toolCalls - Array de tool_calls da resposta da API
- * @param {Object} context - Contexto adicional (client, guild, channel, etc.)
- * @returns {Promise<Array>} Array de resultados das ferramentas
- */
-async function executeToolCalls(toolCalls, context = {}) {
-  if (!toolCalls || !Array.isArray(toolCalls)) {
-    return [];
-  }
-
-  const results = [];
-
-  for (const toolCall of toolCalls) {
-    const toolName = toolCall.function?.name;
-    const normalizedToolName = sanitizeToolName(toolName);
-    const toolArgs = toolCall.function?.arguments;
-
-    if (!toolName) {
-      console.warn('[TOOL_LOADER][WARN] Tool call sem nome definido');
-      continue;
-    }
-
-    if (isMalformedToolName(toolName, normalizedToolName)) {
-      console.error(`[TOOL_LOADER][ERRO] Tool call com nome invalido recebido do modelo: '${truncateForLog(toolName)}'`);
-      results.push({
-        tool_call_id: toolCall.id,
-        result: JSON.stringify({
-          success: false,
-          error: 'Nome de ferramenta invalido recebido do modelo.'
-        })
-      });
-      continue;
-    }
-
-    let parsedArgs = {};
-    try {
-      parsedArgs = typeof toolArgs === 'string' ? JSON.parse(toolArgs) : toolArgs;
-    } catch (parseError) {
-      console.error(`[TOOL_LOADER][ERRO] Erro ao fazer parse dos argumentos da ferramenta '${normalizedToolName}':`, parseError.message);
-      results.push({
-        tool_call_id: toolCall.id,
-        result: JSON.stringify({
-          success: false,
-          error: 'Argumentos inválidos: ' + parseError.message
-        })
-      });
-      continue;
-    }
-
-    const executionResult = await executeTool(normalizedToolName, parsedArgs, context);
-
-    results.push({
-      tool_call_id: toolCall.id,
-      result: JSON.stringify(executionResult)
-    });
-  }
-
-  return results;
-}
-
-/**
- * Stop all running MCP servers
- * @returns {Promise<void>}
- */
-async function stopAllMCPServers() {
-  if (mcpServers.size === 0) {
-    console.log('[TOOL_LOADER][INFO] Nenhum servidor MCP para parar');
-    return;
-  }
-
-  console.log(`[TOOL_LOADER][INFO] Parando ${mcpServers.size} servidor(es) MCP`);
-
-  const stopPromises = [];
-  for (const [serverName, server] of mcpServers) {
-    stopPromises.push(
-      mcpClient.stopServer(server).catch(error => {
-        console.error(`[TOOL_LOADER][ERRO] Erro ao parar servidor '${serverName}':`, error.message);
-      })
-    );
-  }
-
-  await Promise.allSettled(stopPromises);
-
-  // Clear server cache
-  mcpServers.clear();
-
-  // Clear MCP tools cache
-  mcpToolsCache = null;
-
-  console.log('[TOOL_LOADER][INFO] Todos os servidores MCP parados');
-}
-
-/**
- * Get all running MCP servers
- * @returns {Map} Map of running MCP servers
- */
-function getMCPServers() {
-  return mcpServers;
-}
-
-module.exports = {
-  loadToolsConfig,
-  reloadTools,
-  getOpenAITools,
-  getTool,
-  executeTool,
-  executeToolCalls,
-  startMCPServers,
-  stopAllMCPServers,
-  getMCPServers,
-  getMCPTools
 };
+
+function isObjectSchema(schema) {
+    return schema?.type === 'object' && !Array.isArray(schema);
+}
+
+// Restrict the documented operation set of each multiplexed public tool. New operations stay disabled.
+function allowedRivalOperation(name, args) {
+    if (name === 'content_operations') return ['retrieve', 'stream', 'analyze', 'extract', 'score', 'find_conflicts'].includes(args.operation);
+    if (name === 'research_topic') return ['topic', 'entity'].includes(args.mode ?? 'topic');
+    if (name === 'scientific_research') return ['academic_search', 'dataset_discovery'].includes(args.operation);
+    return true;
+}
+
+function hasDiscordReference(value) {
+    if (typeof value === 'string') {
+        return /<[@#][!&]?\d+>|\b(?:discord(?:app)?\.com|discordapp\.net)\/(?:channels|(?:ephemeral-)?attachments)\//i.test(value);
+    }
+    return value != null && typeof value === 'object' && Object.values(value).some(hasDiscordReference);
+}
+
+function createMcpTools(server, client, listed, timeout) {
+    const allowed = Array.isArray(server.allowed_tools) ? server.allowed_tools : server.name === 'rival' ? RIVAL_TOOLS : [];
+    const tools = [];
+    for (const spec of listed) {
+        const name = `${server.name}_${spec.name}`;
+        if (!allowed.includes(spec.name) || !SAFE_NAME.test(name) || !isObjectSchema(spec.inputSchema)) continue;
+        if (server.name === 'rival' ? !RIVAL_TOOLS.includes(spec.name) : spec.annotations?.readOnlyHint !== true) continue;
+        try {
+            const validator = spec.inputSchema.$schema?.includes('draft-07') ? ajv : ajv2020;
+            const validate = validator.compile(spec.inputSchema);
+            tools.push({
+                name,
+                description: String(spec.description ?? spec.name).slice(0, 1000),
+                parameters: spec.inputSchema,
+                validate: args => !hasDiscordReference(args) && validate(args) && (server.name !== 'rival' || allowedRivalOperation(spec.name, args)),
+                external: true,
+                async execute(args, { signal } = {}) {
+                    const result = await client.callTool({ name: spec.name, arguments: args }, { timeout, signal });
+                    if (result.isError) return { success: false, error: 'O serviço externo não conseguiu concluir a consulta.' };
+                    const text = result.content?.filter(part => part.type === 'text').map(part => part.text).join('\n');
+                    return { success: true, result: result.structuredContent ?? text ?? null };
+                }
+            });
+        } catch (error) {
+            console.warn(`[TOOL_LOADER][WARN] Invalid schema for ${name}:`, error.code || error.name);
+        }
+    }
+    return tools;
+}
+
+function startMCPServers() {
+    if (startPromise) return startPromise;
+    const config = require('../core/config');
+    if (config.ai_tools.enabled === false) return Promise.resolve();
+    const definitions = loadToolsConfig().tools.filter(tool => tool?.type === 'mcp' && SAFE_NAME.test(tool.name ?? ''));
+    const unique = [...new Map(definitions.map(server => [server.name, server])).values()];
+    const controller = new AbortController();
+    lifecycle = controller;
+    const timeout = config.settings.mcpToolTimeoutMs;
+
+    startPromise = Promise.all(unique.map(async server => {
+        if (mcpServers.has(server.name)) return true;
+        if (server.name !== 'rival' && (!Array.isArray(server.allowed_tools) || !server.allowed_tools.length)) return false;
+        let client;
+        try {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
+            client = await connectMcp(server, { timeout, signal });
+            const { tools: listed } = await client.listTools(undefined, { timeout, signal });
+            signal.throwIfAborted();
+            const tools = createMcpTools(server, client, listed, timeout);
+            mcpServers.set(server.name, { client, tools });
+            client.onclose = () => {
+                if (mcpServers.get(server.name)?.client === client) mcpServers.delete(server.name);
+            };
+            console.log(`[TOOL_LOADER][INFO] ${server.name}: ${tools.length} MCP tools enabled.`);
+            return true;
+        } catch (error) {
+            await client?.close().catch(() => {});
+            if (!controller.signal.aborted) {
+                console.warn(`[TOOL_LOADER][WARN] MCP ${server.name} unavailable:`, error.code || error.name);
+            }
+            return false;
+        }
+    })).then(results => {
+        if (!controller.signal.aborted) {
+            console.log(`[TOOL_LOADER][INFO] MCP servers started: ${results.filter(Boolean).length}/${unique.length}`);
+        }
+    }).finally(() => { startPromise = null; });
+    return startPromise;
+}
+
+async function stopAllMCPServers() {
+    lifecycle?.abort();
+    await startPromise;
+    const servers = [...mcpServers.values()];
+    mcpServers.clear();
+    await Promise.allSettled(servers.map(server => server.client.close()));
+}
+
+function getChatTools(context, options = {}) {
+    const config = options.config ?? require('../core/config');
+    if (config.ai_tools.enabled === false) return [];
+    const configured = options.definitions ?? loadToolsConfig().tools;
+    const tools = [];
+    const seen = new Set();
+
+    for (const definition of context.allowExternal ? [] : configured) {
+        const name = definition?.name;
+        if (definition?.type || seen.has(name)) continue;
+        if (name === 'read_text_attachment' && context.textAttachment) {
+            const validate = ajv.compile(textParameters);
+            tools.push({ name, parameters: textParameters, description: 'Lê o anexo de texto selecionado. Opcionalmente, informe um intervalo de linhas.',
+                validate: args => validate(args) && (!args.end_line || !args.start_line || args.end_line >= args.start_line),
+                execute: (args, { signal }) => readTextAttachment(context.textAttachment, args, signal) });
+            seen.add(name);
+            continue;
+        }
+        if (!Object.hasOwn(discordTools, name)) continue;
+        if (name === 'get_message_embeds' && !context.canReadSourceHistory) continue;
+        const { description, parameters, handler } = discordTools[name];
+        const validate = ajv.compile(parameters);
+        const execute = options.handlers?.[name] ?? require(handler).execute;
+        seen.add(name);
+        tools.push({ name, description, parameters,
+            validate: args => validate(args) && (args.action !== 'user_rank' || context.memberIds?.has(args.target_user_id)) &&
+                (!args.message_id || context.allowedMessages?.has(args.message_id)),
+            execute: args => execute(args, context)
+        });
+    }
+    if (context.allowExternal) {
+        for (const tool of options.mcpTools ?? [...mcpServers.values()].flatMap(server => server.tools)) {
+            if (seen.has(tool.name)) continue;
+            seen.add(tool.name);
+            tools.push(tool);
+        }
+    }
+    return tools;
+}
+
+module.exports = { loadToolsConfig, startMCPServers, stopAllMCPServers, createMcpTools, getChatTools };

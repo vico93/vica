@@ -1,8 +1,8 @@
 /*
 ** caminho: src/discord/aliasProcessor.js
-** últimaMod: 2026-04-23 15:00
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: OpenCode
+** colaboração: OpenCode, GPT-6.3 Astra
 */
 
 /*
@@ -37,57 +37,21 @@ function processAliases(content, context = {}) {
     if (typeof content !== 'string') return '';
     if (!content) return '';
 
-    let result = content;
     const { member, guild, channel, role, reason } = context;
-
-    // Normaliza member: pode ser GuildMember (tem .user) ou User (não tem .user)
-    // Se for User, usamos ele próprio como user
     const user = member?.user || member;
-    const memberId = member?.id || null;
-    const displayName = member?.displayName || user?.username || user?.globalName || 'Fulano';
-    const username = user?.username || 'Fulano';
-    const globalName = user?.globalName || username;
-
-    // {mention} -> <@userId>
-    if (memberId) {
-        result = result.replace(/\{mention\}/g, `<@${memberId}>`);
-    }
-
-    // {username} -> user.username
-    result = result.replace(/\{username\}/g, username);
-
-    // {displayname} -> member.displayName (ou fallback para username/globalName)
-    result = result.replace(/\{displayname\}/g, displayName);
-
-    // {globalname} -> user.globalName || user.username
-    result = result.replace(/\{globalname\}/g, globalName);
-
-    // {server} -> guild.name
-    if (guild) {
-        result = result.replace(/\{server\}/g, guild.name);
-    }
-
-    // {channel} -> <#channelId>
-    if (channel?.id) {
-        result = result.replace(/\{channel\}/g, `<#${channel.id}>`);
-    }
-
-    // {role} -> role.name
-    if (role) {
-        result = result.replace(/\{role\}/g, role.name);
-    }
-
-    // {role_mention} -> <@&roleId>
-    if (role?.id) {
-        result = result.replace(/\{role_mention\}/g, `<@&${role.id}>`);
-    }
-
-    // {reason} -> reason string
-    if (reason !== undefined && reason !== null) {
-        result = result.replace(/\{reason\}/g, String(reason));
-    }
-
-    return result;
+    const values = {
+        mention: user?.id ? `<@${user.id}>` : undefined,
+        username: user?.username,
+        displayname: member?.displayName || user?.globalName || user?.username,
+        globalname: user?.globalName || user?.username,
+        server: guild?.name,
+        channel: channel?.id ? `<#${channel.id}>` : undefined,
+        role: role?.name,
+        role_mention: role?.id ? `<@&${role.id}>` : undefined,
+        reason
+    };
+    return content.replace(/\{(mention|username|displayname|globalname|server|channel|role|role_mention|reason)\}/g,
+        (token, key) => values[key] ?? token);
 }
 
 module.exports = { processAliases };

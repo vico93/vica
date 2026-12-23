@@ -1,3 +1,4 @@
+<!-- Collaboration: GPT-6.3 Astra -->
 # Vica - Apenas mais um bot para o Discord
 
 ## Sobre
@@ -8,9 +9,9 @@ Vica é um bot para Discord que unifica funcionalidades de chatbot via API compa
 
 ## Pré-requisitos
 
-* Node.js 20 ou superior (desenvolvido e testado com Node 24)
+* Node.js 26.x (`.nvmrc`); 24.x is also supported.
 * Acesso a um bot registrado no Discord (token e client ID)
-* Chave de API compatível com OpenAI Chat Completions (endpoint `/v1`)
+* Acesso a um provedor compatível com OpenAI Chat Completions ou Responses (`/v1`)
 * Modelo principal com suporte a visão (as imagens são enviadas direto ao modelo)
 * `ffmpeg` no PATH (opcional; usado para extrair o primeiro frame de vídeos)
 
@@ -28,7 +29,7 @@ cd vica
 2. Instale as dependências
 
 ```bash
-npm install
+npm ci
 ```
 
 3. Crie o arquivo `config.toml` na raiz do projeto (você pode copiar `config.example.toml`):
@@ -40,6 +41,7 @@ client_id = "SEU_CLIENT_ID"
 
 [ai_provider]
 base_url = "https://sua.api.openai.compativel/v1"
+api = "chat_completions"
 # Opcional: deixe "" para provedores gratuitos que não exigem autenticação
 # (nesse caso o header Authorization não é enviado)
 api_key = "SUA_CHAVE_API"
@@ -52,6 +54,8 @@ initial_delay_ms = 1000
 historyLimit = 8
 historyMaxAge = 480
 budgetTokenLimit = 8000
+request_timeout_ms = 45000
+max_tool_calls = 6
 rate_limit_ms = 5000
 maxToolTurns = 5
 mcpToolTimeoutMs = 30000
@@ -61,7 +65,7 @@ enabled = true
 tools_file = "data/tools.json"
 ```
 
-As seções opcionais `[models.transcriptions]` e `[models.imagegen]` sobrescrevem provider e modelo apenas para transcrição de áudio e geração de imagem, herdando o restante de `[ai_provider]`. Veja `config.example.toml` para a lista completa de opções.
+Chat Completions é o padrão e funciona com a configuração existente. Use `api = "responses"` em `[ai_provider]` se o endpoint e o modelo oferecerem essa API. A Vica envia seu próprio contexto com `store = false`; ela não usa `previous_response_id`. A política de retenção do provedor continua valendo. Veja as opções restantes em `config.example.toml`.
 
 4. Crie a pasta `data/` com os arquivos de conteúdo:
 
@@ -95,13 +99,14 @@ node bot.js
 
 * `bot.js` - inicializa o cliente, carrega comandos e eventos, sobe os servidores MCP e trata o shutdown
 * `src/core/` - configuração (`config.js`) e acesso ao SQLite (`database.js`)
-* `src/ai/` - integração com a API (`oai_interface.js`), carregamento de ferramentas (`tool_loader.js`), MCP (`mcp_client.js`), prompt e perguntas (`static_data.js`) e transcrição (`transcriber.js`)
-* `src/discord/` - utilitários de Discord: interações, parser de tags, aliases, contexto de canal, cache de auditoria e anexos
+* `src/ai/` - adaptadores de API, execução de ferramentas, cliente MCP e armazenamento de memórias
+* `src/discord/` - interações, cadeia de respostas, tags, aliases, cache de auditoria e anexos
 * `src/moderation/` - advertências, timeouts, kicks e bans
 * `src/rank/` - XP por voz
 * `src/commands/` - comandos slash
 * `src/events/` - listeners de eventos do Discord
-* `src/tools/` - implementações das ferramentas expostas à IA
+* `src/tools/` - implementações de ferramentas; a lista oferecida ao modelo está em `src/ai/tool_loader.js`
+* `test/` - testes sem credenciais e sem chamadas a serviços externos (`npm test`)
 * `scripts/` - scripts avulsos de manutenção
 * `data/` - conteúdo e banco SQLite (não versionado)
 * `config.toml` - configurações do bot e da API (não versionado)
@@ -110,7 +115,7 @@ node bot.js
 
 ## Comandos
 
-`/canal-noticia`, `/chat_blacklist`, `/clearwarn`, `/comment`, `/deslurkar`, `/enex`, `/macro`, `/mod_protect`, `/noticia`, `/perguntar`, `/rank`, `/rank_blacklist`, `/rank_profile`, `/rank_reset`, `/rank_rolexp`, `/rank_setxp`, `/reaction_emoji`, `/reaction_thread`, `/reaction_translate`, `/system_channel`, `/translate`, `/trigger`, `/up_role`, `/warn`, `/warn_config`
+`/canal-noticia`, `/chat_blacklist`, `/clearwarn`, `/comment`, `/deslurkar`, `/enex`, `/macro`, `/memoria`, `/mod_protect`, `/noticia`, `/perguntar`, `/rank`, `/rank_blacklist`, `/rank_profile`, `/rank_reset`, `/rank_rolexp`, `/rank_setxp`, `/reaction_emoji`, `/reaction_thread`, `/reaction_translate`, `/system_channel`, `/translate`, `/trigger`, `/up_role`, `/warn`, `/warn_config`
 
 ---
 
@@ -118,8 +123,8 @@ node bot.js
 
 * **Chatbot com IA:** Responde a menções e replies com contexto de conversa, function calling e visão nativa.
 * **Sistema de Níveis (XP):** Ganho de XP por mensagem e por voz, com ranking, multiplicadores por cargo e mensagens de level up configuráveis.
-* **Ferramentas:** Agenda de eventos do servidor, moderação (warn, timeout, kick, ban e consultas de ranking), leitura de embeds, OCR de documentos, leitura de anexos de texto, transcrição de áudio e geração de imagens.
-* **Memórias:** Fatos sobre usuários são gravados automaticamente em mudanças de cargo. A recuperação dessas memórias ainda não está ligada ao prompt (veja Próximos Passos).
+* **Ferramentas da IA:** Consultas de agenda, ranking e embeds, mais leitura do anexo de texto selecionado se `read_text_attachment` estiver em `data/tools.json`. Moderação continua nos comandos do Discord. Criação de eventos, transcrição, OCR e geração de imagens ficam fora do chat com IA nesta versão.
+* **Memórias:** Fatos sobre você são salvos por servidor com `/memoria` e podem aparecer nas respostas se você optar por compartilhá-los.
 * **Configuração via Discord:** Comandos dedicados para gerenciar canais, mensagens de entrada/saída, macros, triggers e blacklists sem reiniciar o bot.
 * **Blacklists:** Comandos para impedir o chatbot (`/chat_blacklist`) ou o sistema de XP (`/rank_blacklist`) de funcionar em canais específicos.
 
@@ -137,24 +142,24 @@ Os servidores abaixo estão descritos em `data/tools.json` (arquivo não version
 
 | Servidor | Transporte | Observação |
 |----------|------------|------------|
-| Rival Search | http | `https://RivalSearchMCP.fastmcp.app/mcp` — 9 ferramentas de pesquisa (web, social, notícias, acadêmico), sem API key |
+| Rival Search | http | `https://RivalSearchMCP.fastmcp.app/mcp` — pesquisa pública, sem API key |
+
+Para pesquisar, mande `@Vica pesquise na web sobre Factorio`. O modelo recebe o pedido sem o histórico, os anexos ou as memórias do Discord. Use esse fluxo para assuntos públicos.
 
 ### Configurando Servidores MCP
 
-Adicione servidores em `data/tools.json`. Servidores MCP são identificados por `"type": "mcp"`.
+Adicione servidores em `data/tools.json`. Servidores MCP são identificados por `"type": "mcp"`. Para servidores novos, informe `allowed_tools` com os nomes exatos de ferramentas confiáveis que oferecem consultas públicas e declaram `readOnlyHint: true`. O perfil `rival` tem uma lista própria para funcionar com a configuração existente.
 
 **Transporte stdio (servidores locais):**
 
 ```json
 {
-  "name": "memory",
+  "name": "public_docs",
   "type": "mcp",
   "transport": "stdio",
-  "command": "npx",
-  "args": ["-y", "@modelcontextprotocol/server-memory@latest"],
-  "env": {
-    "MEMORY_FILE_PATH": "./data/memory.json"
-  }
+  "command": "node",
+  "args": ["./public-docs-server.js"],
+  "allowed_tools": ["search_docs"]
 }
 ```
 
@@ -166,6 +171,7 @@ Adicione servidores em `data/tools.json`. Servidores MCP são identificados por 
   "type": "mcp",
   "transport": "http",
   "url": "https://example.com/mcp-endpoint",
+  "allowed_tools": ["search_docs"],
   "headers": {
     "X-API-Key": "SUA_CHAVE"
   }
@@ -174,35 +180,32 @@ Adicione servidores em `data/tools.json`. Servidores MCP são identificados por 
 
 ### Variáveis de Ambiente
 
-Servidores MCP podem receber variáveis de ambiente através do campo `env`, mescladas com o ambiente do processo:
+Use o campo `env` para as variáveis de que um servidor stdio precisa. O SDK herda um conjunto básico de variáveis do processo:
 
 ```json
 "env": {
-  "MEMORY_FILE_PATH": "/caminho/absoluto/data/memory.json",
   "CUSTOM_VAR": "valor"
 }
 ```
 
-### Servidor de Memória
+### Memórias
 
-O servidor MCP de memória fornece operações de grafo de conhecimento:
-
-**Ferramentas disponíveis:**
-1. `create_entities` - Criar múltiplas entidades no grafo
-2. `create_relations` - Criar relações entre entidades
-3. `add_observations` - Adicionar observações a entidades existentes
-4. `delete_entities` - Remover entidades e suas relações
-5. `delete_observations` - Remover observações específicas
-6. `delete_relations` - Remover relações do grafo
-7. `read_graph` - Ler o grafo completo
-8. `search_nodes` - Buscar nós baseado em queries
-9. `open_nodes` - Abrir nós específicos por nome
+A Vica guarda as memórias no SQLite. O script antigo de migração para MCP foi desativado.
 
 ### Solução de Problemas
 
 **Falhas na inicialização do servidor:**
 
 Falhas de MCP não derrubam o bot: `src/ai/tool_loader.js` captura erros por servidor e continua. O efeito colateral é que a ferramenta simplesmente não existe para a IA, então confira os logs de inicialização (`[TOOL_LOADER]`).
+
+**Diagnosing HTTP MCP startup on the VPS:** Run these from the project directory with the same Node binary, user and environment as the service. The first command uses Node's built-in `fetch`; the second sends the same `initialize` request with the core HTTP/1.1 client. Both use the configured URL, headers and timeout. They do not log in to Discord or call any MCP tools.
+
+```bash
+node scripts/diagnose_mcp.js rival
+node scripts/diagnose_mcp.js rival --http1
+```
+
+Look for the Node version, IP family, negotiated TLS/ALPN, HTTP status and `Initialize OK` or an error code. The probe stops at redirects and omits URL paths, query strings, header values and response bodies from its output. If only the default probe resets, compare the same commands with Node 24 on the same VPS. A difference narrows the issue to the client or network path; by itself it does not prove HTTP/2 caused the reset.
 
 - Verifique se o comando (`npx`, `uvx`) está disponível no PATH do sistema
 - Cuidado com caminhos absolutos específicos de uma máquina (ex: `/home/vico/.local/bin/uvx`)
@@ -211,8 +214,7 @@ Falhas de MCP não derrubam o bot: `src/ai/tool_loader.js` captura erros por ser
 
 **Compatibilidade com Windows:**
 
-- Use `npm.cmd exec` em vez de `npx` no Windows
-- O [`src/ai/mcp_client.js`](src/ai/mcp_client.js) adiciona automaticamente `shell: true` para Windows
+- Use um comando que o cliente MCP consiga executar diretamente, como `node` com o caminho do script.
 
 ### Adicionando um Novo Servidor MCP
 
@@ -234,22 +236,17 @@ Falhas de MCP não derrubam o bot: `src/ai/tool_loader.js` captura erros por ser
 
 ## Sistema de Memórias
 
-Fatos sobre usuários são gravados automaticamente em mudanças de cargo, via `database.adicionarMemoriaUsuario` (chamado em [`src/ai/oai_interface.js`](src/ai/oai_interface.js) e [`src/events/guildMemberUpdate.js`](src/events/guildMemberUpdate.js)), nas tabelas `user_memories` e `guild_memories`.
+**Conversas:** A Vica segue os links de resposta do Discord. Em tópicos, pode incluir a mensagem inicial. Ela não usa mensagens soltas do canal como contexto automático. Uma reação usa quem reagiu para autorizar a consulta e o autor da mensagem para interpretar o que foi escrito.
 
-A tag `[memory]...[/memory]` é removida das respostas antes de enviar ao Discord, junto com `[imagem]`, `[imagem_gerada]` e `[meta]...[/meta]`. O parser fica em [`src/discord/tagParser.js`](src/discord/tagParser.js).
+**Fatos salvos:** Use `/memoria lembrar chave:jogo favorito fato:Factorio`. Por padrão, só você vê esse fato em `/memoria listar`, e ele não vai para o modelo. Se escolher `visibilidade:Servidor`, a Vica pode citá-lo ao responder no mesmo servidor. Experimente `@Vica qual é meu jogo favorito?` ou mencione o membro sobre quem você quer perguntar.
 
-Exemplos de tags presentes nas mensagens:
-- `[meta]user:João|globalname:João|id:123456789012345678[/meta]`
-- `[thread_op]João: mensagem que abriu o tópico[/thread_op]`
+Use a mesma chave em `/memoria corrigir` ou `/memoria esquecer`. Alterar ou apagar um fato compartilhado impede que respostas anteriores da Vica sejam reaproveitadas como contexto. Mensagens já publicadas continuam visíveis até serem removidas no Discord. As tabelas legadas foram preservadas e suas memórias não são recuperadas automaticamente.
 
-Placeholders como `{GUILD_ID}` e `{reason}` são substituídos automaticamente conforme o contexto.
-
-As colunas `embedding` já existem no schema, mas a busca semântica de memórias ainda não é usada no prompt.
+Os aliases `{mention}`, `{displayname}` e outros continuam disponíveis nos templates. As tags `[meta]` e `[thread_op]` formatam o contexto. Blocos `[memory]` produzidos pelo modelo nunca gravam fatos.
 
 ---
 
 ## Próximos Passos
 
-* Religar a recuperação de memórias por embeddings ao prompt.
-* Deduplicar helpers repetidos (`splitText`, `getOpenThreadForMessage`) e o envio de respostas em chunks.
-* Adicionar uma suíte de testes automatizados (hoje não existe) e lint.
+* Avaliar quais perguntas ainda são ambíguas e ajustar a busca por fatos com exemplos reais autorizados.
+* Avaliar a continuação via `previous_response_id` depois de validar o fluxo sem armazenamento de respostas.

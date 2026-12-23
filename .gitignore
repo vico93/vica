@@ -37,3 +37,6 @@ tmp/
 
 # If you add Jest tests with coverage reports.
 coverage/
+
+# Session handoff
+/HANDOFF.MD

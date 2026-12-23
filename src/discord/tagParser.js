@@ -1,70 +1,34 @@
 /*
 ** caminho: src/discord/tagParser.js
-** últimaMod: 2026-04-19 21:50
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Gemini, ChatGPT, Grok Code Fast, Kimi
+** colaboração: Gemini, ChatGPT, Grok Code Fast, Kimi, GPT-6.3 Astra
+*/
 
-// Módulo de parser de tags especiais
-// Responsável por analisar mensagens com tags específicas como [imagem], [imagem_gerada], [meta]...[/meta] e [memory]...[/memory] (case-insensitive)
+const HIDDEN_TAGS = 'meta|memory|canal_contexto|contexto_vica|memorias_salvas';
+const MARKERS = 'imagem|imagem_gerada|trigger|pergunta|welcome|leave|kick|ban|up_role|thread_op|webhook|has_embed|voice_message';
+const markerPattern = `\\[\\/?(?:${HIDDEN_TAGS}|${MARKERS})\\]|\\[Attachment:[^\\]\\r\\n]*\\]`;
+const marker = new RegExp(markerPattern, 'gi');
+const codePattern = /(?<code>^[ \t]{0,3}(?<fence>`{3,}|~{3,})[^\r\n]*(?:\r?\n[\s\S]*?(?:\r?\n[ \t]{0,3}\k<fence>[ \t]*(?=\r?$)|(?![\s\S]))|$)|(?<!`)(?<inline>`+)(?!`)[^\r\n]*?(?<!`)\k<inline>(?!`))/.source;
+const hiddenPattern = `\\[(?<hidden>${HIDDEN_TAGS})\\](?<body>[\\s\\S]*?)(?:\\[\\/\\k<hidden>\\]|(?![\\s\\S]))`;
+const outputTokens = new RegExp(`${codePattern}|${hiddenPattern}|${markerPattern}`, 'gim');
 
-/**
- * Função para analisar mensagens com tags especiais.
- * Utiliza regex para detectar e extrair conteúdo das tags, removendo-as do texto principal.
- * @param {string} message - A mensagem original contendo as tags.
- * @param {object} [context={}] - Objeto de contexto para substituição de placeholders.
- * @returns {object} Objeto com cleanedMessage (texto limpo), flags e conteúdos extraídos.
- */
-function parseTags(message, context = {}) {
-    // Clonando a mensagem para modificações
-    let text = message;
-
-    // Remove tags [imagem]/[imagem_gerada] (defensivo: prompts antigos e ecos do modelo)
-    text = text.replace(/\[(imagem|imagem_gerada)\]/gi, '');
-
-    // Extrair conteúdo da tag [meta]...[/meta]
-    const metaMatch = message.match(/\[meta\](.*?)\[\/meta\]/s);
-    let meta = null;
-    if (metaMatch) {
-        meta = metaMatch[1].trim();
-        text = text.replace(/\[meta\].*?\[\/meta\]/gs, '');
-    }
-
-    // Remover tags [memory]...[/memory] (case-insensitive, dotAll)
-    // Estas tags são usadas para "pensamentos" de memória que devem ser ocultados do usuário final
-    const memoryRegex = /\[memory\](.*?)\[\/memory\]/gsi;
-    if (memoryRegex.test(text)) {
-        // Opcional: Logar o conteúdo removido se necessário para debug
-        // const match = text.match(memoryRegex);
-        // console.log('[TAG_PARSER][INFO] Stripping memory tag content:', match[1]);
-        text = text.replace(memoryRegex, '');
-    }
-
-    // Remover linha com tags de instrução vazadas (ex: erro onde o modelo repete o "[trigger] prompt" inteiro)
-    const instructionTagsRegex = /^\s*\[(?:trigger|pergunta|welcome|leave|kick|ban|up_role)\].*?(?:\r?\n|$)/gim;
-    if (instructionTagsRegex.test(text)) {
-        text = text.replace(instructionTagsRegex, '');
-    }
-
-    // Remover qualquer menção solta às tags (se não estivessem no início da linha)
-    const looseTagsRegex = /\[(?:trigger|pergunta|welcome|leave|kick|ban|up_role)\]/gi;
-    if (looseTagsRegex.test(text)) {
-        text = text.replace(looseTagsRegex, '');
-    }
-
-    // Limpar espaços extras do texto resultante
-    const cleanedMessage = text.trim().replace(/[ \t]+/g, ' ');
-
-    // Retornar objeto com dados parseados
-    return {
-        cleanedMessage,
-        meta
-    };
+/** Keep the control markers distinct from quoted Discord text. */
+function escapePromptTags(value) {
+    return String(value ?? '').replace(marker, match => match.replace('[', '［').replace(/\]$/, '］'));
 }
 
-module.exports = { parseTags };
+/** Clean model output; these tags never write memory or identify a Discord user. */
+function parseTags(message) {
+    if (typeof message !== 'string') return { cleanedMessage: '', meta: null };
+    let meta = null;
+    const text = message.replace(outputTokens, (match, ...parts) => {
+        const { code, hidden, body } = parts.at(-1);
+        if (code != null) return match;
+        if (hidden?.toLowerCase() === 'meta' && meta === null) meta = body.trim();
+        return '';
+    });
+    return { cleanedMessage: text.trimEnd().replace(/^(?:[ \t]*\r?\n)+/, ''), meta };
+}
 
-// Exemplos de uso:
-//
-// const result = parseTags("Olá [imagem] como vai? [meta]Isso é meta[/meta] [memory]Checking memory...[/memory]");
-// console.log(result);
-// // Output: { cleanedMessage: "Olá como vai?", meta: "Isso é meta" }
+module.exports = { parseTags, escapePromptTags };

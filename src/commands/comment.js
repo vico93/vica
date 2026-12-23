@@ -1,8 +1,8 @@
 /*
 ** caminho: src/commands/comment.js
-** últimaMod: 2026-03-02 19:05
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Roo Sonic, OpenAI Codex
+** colaboração: Roo Sonic, OpenAI Codex, GPT-6.3 Astra
 */
 
 /*
@@ -13,6 +13,7 @@
 
 const {
   SlashCommandBuilder,
+  InteractionContextType,
   MessageFlags
 } = require('discord.js');
 const database = require('../core/database');
@@ -24,12 +25,14 @@ const {
   safeEditReply,
   safeReply
 } = require('../discord/discord_interaction');
-const { splitText } = require('../discord/text');
+const { canReadHistory, isAiChannelBlocked } = require('../discord/chat_context');
+const { sendChunkedReply } = require('../discord/replies');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('comment')
     .setDescription('Gera um comentário sobre mensagens específicas do canal')
+    .setContexts(InteractionContextType.Guild)
     .addIntegerOption(option =>
       option.setName('from')
         .setDescription('Posição inicial da mensagem (1 = mais recente)')
@@ -48,18 +51,22 @@ module.exports = {
     const to = interaction.options.getInteger('to');
     const channel = interaction.channel;
     const guild = interaction.guild;
+    const isBlocked = () => isAiChannelBlocked(channel, database.chatbotCanalNaBlacklist);
 
     console.log(`[COMMENT][PARAMS] from=${from}, to=${to}, channel=${channel?.id}, guild=${guild?.id}`);
 
     try {
       await safeDeferReply(interaction, { flags: MessageFlags.Ephemeral });
+      if (isBlocked() || !await canReadHistory(channel, interaction.member)) {
+        return safeEditReply(interaction, { content: 'Não posso ler o histórico deste canal para comentar.' });
+      }
       console.log('[COMMENT][DEFER] Interação reconhecida, processando em segundo plano');
 
       /* --- VALIDAÇÃO DE PARÂMETROS --- */
-      if (to < from) {
+      if (to < from || to - from + 1 > 20) {
         console.log('[COMMENT][VALIDATION] Parâmetros inválidos: to < from');
         return safeEditReply(interaction, {
-          content: '❌ O valor de `to` deve ser maior ou igual a `from`.'
+          content: '❌ Escolha um intervalo válido de até 20 mensagens.'
         });
       }
 
@@ -87,7 +94,7 @@ module.exports = {
       for (const record of messageHistory) {
         try {
           console.log(`[COMMENT][FETCH] Buscando mensagem ${record.message_id}`);
-          const message = await channel.messages.fetch(record.message_id);
+          const message = await channel.messages.fetch({ message: record.message_id, force: true, cache: false });
           if (!message.author.bot) { // Excluir mensagens de bots
             const nickname = message.member?.displayName || message.author.displayName || message.author.username;
             participants.add(nickname);
@@ -148,22 +155,15 @@ module.exports = {
       /* --- GERAR COMENTÁRIO VIA API --- */
       console.log(`[COMMENT][API] Enviando para API: ${messages.length} mensagens (${conversationText.length} chars)`);
 
+      if (isBlocked()) return safeEditReply(interaction, { content: 'O chatbot está desativado neste canal.' });
       const comment = await oaiInterface.gerarComentarioViaAPI(conversationText);
 
       console.log(`[COMMENT][API] Resposta recebida, tamanho: ${comment.length}`);
 
       /* --- RESPONDER NO CANAL --- */
       console.log('[COMMENT][REPLY] Enviando resposta...');
-      const chunks = splitText(comment).filter(chunk => typeof chunk === 'string' && chunk.trim().length > 0);
-
-      if (chunks.length === 0) {
-        await interaction.channel.send('Bah, não consegui montar o comentário agora. Tenta de novo em seguida.');
-      } else {
-        await interaction.channel.send(chunks[0]);
-        for (let i = 1; i < chunks.length; i++) {
-          await interaction.channel.send(chunks[i]);
-        }
-      }
+      if (isBlocked()) return safeEditReply(interaction, { content: 'O chatbot está desativado neste canal.' });
+      await sendChunkedReply({ response: comment, responseChannel: channel });
 
       await safeEditReply(interaction, { content: 'Comentário enviado com sucesso.' });
       console.log('[COMMENT][SUCCESS] Comando executado com sucesso');
@@ -174,8 +174,7 @@ module.exports = {
         return;
       }
 
-      console.error('[COMMENT][ERROR] Erro ao executar comando:', error);
-      console.error('[COMMENT][ERROR] Stack trace:', error.stack);
+      console.error('[COMMENT][ERROR] Erro ao executar comando:', error.code || error.name);
 
       console.log('[COMMENT][ERROR] Enviando resposta de erro...');
       const payload = {

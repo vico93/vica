@@ -1,230 +1,59 @@
 /*
-**  caminho: src/events/messageReactionAdd.js
-**  últimaMod: 2026-04-08 01:16
-**  autor: Vico
-** colaboração: Copilot (gpt-4o), GLM 4.5 Air, Grok Code (Fast)
-*/
-
-/*
-  Evento disparado quando alguém reage com o emoji configurado.
-  Responsabilidades:
-  1. Ignorar bots e emojis errados;
-  2. Verificar blacklist do canal;
-  3. Gerar resposta via IA (respeitando imagem ou texto);
-  4. Remover a reação do usuário para evitar spam (opcional).
+** caminho: src/events/messageReactionAdd.js
+** últimaMod: 2026-12-22 21:27
+** autor: Vico
+** colaboração: Copilot (gpt-4o), GLM 4.5 Air, Grok Code (Fast), GPT-6.3 Astra
 */
 
 const oai = require('../ai/oai_interface');
 const database = require('../core/database');
-const {
-  isImageAttachment,
-  isAudioAttachment,
-  isPdfAttachment,
-  isTextAttachment,
-  getFirstAttachmentByPredicate,
-  buildAttachmentHint
-} = require('../discord/message_attachments');
-const { isVideoAttachment, extractFirstFrameFromVideo } = require('../discord/video_frame');
 const { getOpenThreadForMessage } = require('../discord/threads');
 const { sendChunkedReply } = require('../discord/replies');
-const { splitText } = require('../discord/text');
-
-/* ----------------------------------------------------------
-    Helpers
----------------------------------------------------------- */
-
+const { canReadHistory, isAiChannelBlocked } = require('../discord/chat_context');
 
 module.exports = {
-  name: 'messageReactionAdd',
-  async execute(reaction, user) {
-    // Garante objeto completo
-    if (reaction.partial) {
-      try {
-        await reaction.fetch();
-      } catch (err) {
-        console.error('[VICA][REACTION] Falha ao buscar reação parcial:', err);
-        return;
-      }
-    }
-
-    // Filtros básicos
-    if (user.bot) return;
-
-    // Buscar reactionEmojis do banco de dados
-    const guildId = reaction.message.guild.id;
-    const reactionEmojis = database.listReactionEmojis(guildId);
-
-
-    try {
-      const message = reaction.message.partial
-        ? await reaction.message.fetch()
-        : reaction.message;
-
-
-      if (message.author.bot && !message.webhookId) return;
-
-      const guildId = message.guild.id;
-      const canalId = message.channel.id;
-      const usuarioId = message.author.id;
-
-      const openThread = await getOpenThreadForMessage(message);
-      const responseChannel = openThread || message.channel;
-      const responseChannelId = responseChannel.id;
-
-      // Respeita blacklist
-      if (database.chatbotCanalNaBlacklist(guildId, canalId)) return;
-
-      // Se a mensagem for de webhook, inclui a tag [webhook] antes do conteúdo (para a IA não tentar salvar memória)
-      let prompt = message.webhookId
-        ? `[webhook] ${message.content}`
-        : message.content;
-
-      let imageUrl = null;
-      let imageDataUrl = null;
-
-      const imageAttachment = getFirstAttachmentByPredicate(message, isImageAttachment);
-      const videoAttachment = getFirstAttachmentByPredicate(message, isVideoAttachment);
-      const audioAttachment = getFirstAttachmentByPredicate(message, isAudioAttachment);
-      const pdfAttachment = getFirstAttachmentByPredicate(message, isPdfAttachment);
-      const textAttachment = getFirstAttachmentByPredicate(message, isTextAttachment);
-
-      if (imageAttachment?.url) {
-        imageUrl = imageAttachment.url;
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'image',
-          url: imageAttachment.url,
-          name: imageAttachment.name,
-          content_type: imageAttachment.contentType,
-          size_bytes: imageAttachment.size
-        });
-      } else if (videoAttachment?.url) {
-        imageDataUrl = await extractFirstFrameFromVideo(videoAttachment.url);
-        if (imageDataUrl) {
-          prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-            type: 'image',
-            attachment_id: 'video_frame',
-            name: `${videoAttachment.name || 'video'}.first-frame.png`,
-            source: 'video_first_frame'
-          });
-        }
-      }
-
-      if (audioAttachment?.url) {
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'audio',
-          url: audioAttachment.url,
-          name: audioAttachment.name,
-          content_type: audioAttachment.contentType
-        });
-      }
-
-      if (pdfAttachment?.url) {
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'pdf',
-          url: pdfAttachment.url,
-          name: pdfAttachment.name,
-          content_type: pdfAttachment.contentType,
-          size_bytes: pdfAttachment.size
-        });
-      }
-
-      if (textAttachment?.url) {
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'text',
-          url: textAttachment.url,
-          name: textAttachment.name,
-          content_type: textAttachment.contentType,
-          size_bytes: textAttachment.size
-        });
-      }
-
-      // Add has_embed tag if message contains embeds
-      if (message.embeds?.length > 0) {
-        prompt = prompt ? `${prompt} [has_embed]` : '[has_embed]';
-      }
-
-      // Adicionar contexto do usuário para o prompt
-      const username = message.author.username;
-      const userId = message.author.id;
-      prompt = `${username}: ${prompt} [meta]user:${username}|id:${userId}[/meta]`;
-
-      if (!prompt) return;
-
-      if (reactionEmojis.some(emoji => emoji.reaction_emoji_id === reaction.emoji.id)) {
-        console.log(`[VICA][REACTION] Gatilho por ${user.tag} na msg de ${message.author.tag}`);
-
-        await responseChannel.sendTyping();
-
-        const resposta = await oai.gerarRespostaContextual(
-          guildId, responseChannelId, usuarioId, message.client.user.id, prompt, imageUrl, responseChannel, message.id, usuarioId, imageDataUrl
-        );
-
-        await sendChunkedReply({ response: resposta, sourceMessage: message, responseChannel });
-
-        // Remove reação para evitar spam
+    name: 'messageReactionAdd',
+    async execute(reaction, user) {
+        if (user.bot || !reaction.message.guildId) return;
+        const isBlocked = channel => isAiChannelBlocked(channel, database.chatbotCanalNaBlacklist);
         try {
-          await reaction.users.remove(user.id);
-        } catch {
-          /* ignora se faltar permissão */
-        }
-      }
+            const { guildId } = reaction.message;
+            const { id: emojiId, name: emojiName } = reaction.emoji;
+            const askVica = emojiId && database.listReactionEmojis(guildId).some(emoji => emoji.reaction_emoji_id === emojiId);
+            const translationEmoji = database.getTranslationEmoji(guildId);
+            const translate = translationEmoji && (emojiId === translationEmoji || emojiName === translationEmoji);
+            const createThread = emojiName === '🧵' && database.isThreadReactionEnabled(guildId);
+            if (!askVica && !translate && !createThread) return;
 
-      // Verificar tradução 🌐
-      const translationEmoji = database.getTranslationEmoji(guildId);
-      // Verifica se o emoji corresponde (pode ser ID ou nome/unicode)
-      const isTranslationReaction = translationEmoji && (reaction.emoji.id === translationEmoji || reaction.emoji.name === translationEmoji);
+            if (reaction.partial) await reaction.fetch();
+            const message = reaction.message.partial ? await reaction.message.fetch() : reaction.message;
+            if (!message.guild || (message.author.bot && !message.webhookId) || isBlocked(message.channel)) return;
+            const requesterMember = message.guild.members.cache.get(user.id) ?? await message.guild.members.fetch(user.id);
+            if (!await canReadHistory(message.channel, requesterMember)) return;
 
-      if (isTranslationReaction) {
-        console.log(`[VICA][TRANSLATE] Tradução solicitada por ${user.tag}`);
-
-        const textToTranslate = message.content;
-
-        if (textToTranslate) {
-          await message.channel.sendTyping();
-          try {
-            const traducao = await oai.gerarTraducao(textToTranslate);
-            // Envia a tradução com o prefixo para ser ignorado pelo contexto
-            const replyContent = `🔄 Tradução:\n\n${traducao}`;
-
-            const chunks = splitText(replyContent).filter(chunk => typeof chunk === 'string' && chunk.trim().length > 0);
-            if (chunks.length === 0) {
-              console.warn('[VICA][TRANSLATE][WARN] Tradução vazia após sanitização.');
-              await message.reply({
-                content: 'Bah, não consegui montar a tradução agora 😵‍💫. Tenta novamente em instantes.',
-                failIfNotExists: false
-              });
-              return;
+            if (askVica) {
+                const thread = await getOpenThreadForMessage(message);
+                const responseChannel = thread && !isBlocked(thread) && await canReadHistory(thread, requesterMember) ? thread : message.channel;
+                await responseChannel.sendTyping().catch(() => {});
+                const response = await oai.gerarRespostaContextual({ source: message, requester: user,
+                    requesterMember, replyChannel: responseChannel, mode: 'reaction' });
+                if (response != null) await sendChunkedReply({ response, sourceMessage: message, responseChannel });
             }
 
-            await message.reply({ content: chunks[0], failIfNotExists: false });
-            for (let i = 1; i < chunks.length; i++) {
-              await message.channel.send(chunks[i]);
+            if (translate && message.content) {
+                await message.channel.sendTyping().catch(() => {});
+                const translation = await oai.gerarTraducao(message.content);
+                if (!isBlocked(message.channel)) {
+                    await sendChunkedReply({ response: `🔄 Tradução:\n\n${translation}`, sourceMessage: message, responseChannel: message.channel });
+                }
             }
-          } catch (tErr) {
-            console.error('[VICA][TRANSLATE] Erro na tradução:', tErr);
-          }
 
-          // Remove reação
-          try {
-            await reaction.users.remove(user.id);
-          } catch {
-            /* ignora */
-          }
+            if (createThread && !message.hasThread) {
+                await message.startThread({ name: 'Tópico automaticamente aberto (renomear depois)', autoArchiveDuration: 60 });
+            }
+            await reaction.users.remove(user.id).catch(() => {});
+        } catch (error) {
+            console.error('[VICA][REACTION] Falha ao processar reação:', error.code || error.name);
         }
-      }
-
-      // Verificar criação de thread na reação 🧵
-      if (reaction.emoji.name === '🧵' && database.isThreadReactionEnabled(guildId) && !message.hasThread) {
-        try {
-          const thread = await message.startThread({ name: 'Tópico automaticamente aberto (renomear depois)', autoArchiveDuration: 60 });
-          console.log(`[VICA][THREAD] Tópico criado: ${thread.name} à pedido de ${user.tag}`);
-          await reaction.users.remove(user.id);
-        } catch (err) {
-          console.error('[VICA][THREAD] Erro ao criar tópico:', err);
-        }
-      }
-    } catch (err) {
-      console.error('[VICA][REACTION] Falha ao processar reação:', err);
     }
-  }
 };

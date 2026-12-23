@@ -1,8 +1,8 @@
 /*
 ** caminho: src/core/database.js
-** últimaMod: 2026-02-24 20:05
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: GPT-4o, GLM 4.5 Air, Grok Code (Fast) e Claude
+** colaboração: GPT-4o, GLM 4.5 Air, Grok Code (Fast) e Claude, GPT-6.3 Astra
 */
 
 /*
@@ -15,6 +15,7 @@
 const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
+const { createMemoryStore } = require('../ai/memory_store');
 
 const dataDir = path.join(__dirname, '..', '..', 'data');
 if (!fs.existsSync(dataDir)) {
@@ -764,6 +765,7 @@ const stmts = {
   Exportações públicas (mesma assinatura da versão antiga)
 ---------------------------------------------------------- */
 module.exports = {
+  memberFacts: createMemoryStore(db),
   // blacklist chatbot
   chatbotCanalNaBlacklist: (g, c) => !!stmts.chatbotExists.get(g, c),
   chatbotAdicionarCanal:   (g, c) => stmts.chatbotAdd.run(g, c).changes,

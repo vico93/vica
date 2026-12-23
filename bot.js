@@ -1,8 +1,8 @@
 /*
 **  caminho: bot.js
-**  últimaMod: 2026-02-24 20:05
+**  últimaMod: 2026-12-22 21:27
 **  autor: Vico
-**  colaboração: ChatGPT, Gemini, Kimi AI, Roo Sonic (xai/grok-code-fast-1)
+**  colaboração: ChatGPT, Gemini, Kimi AI, Roo Sonic (xai/grok-code-fast-1), GPT 6.2 Astra, GPT-6.3 Astra
 */
 
 /*
@@ -80,20 +80,17 @@ if (fs.existsSync(eventsPath)) {
 // ----------------------------------------------------------
 client.once(Events.ClientReady, async () => {
     console.log(`[BOT][INFO] Bot conectado como ${client.user.tag}`);
-    
-    // Start MCP servers
-    try {
-        await toolLoader.startMCPServers();
-        console.log('[BOT][INFO] MCP servers iniciados com sucesso');
-    } catch (error) {
-        console.error('[BOT][ERROR] Falha ao iniciar MCP servers:', error);
-        // Bot continues to work even if MCP servers fail to start
-    }
 
     try {
         voiceXp.startVoiceXpService(client, database);
     } catch (error) {
         console.error('[BOT][ERROR] Falha ao iniciar serviço de XP por voz:', error);
+    }
+
+    try {
+        await toolLoader.startMCPServers();
+    } catch (error) {
+        console.error('[BOT][ERROR] Falha ao iniciar MCP servers:', error.code || error.name);
     }
 });
 

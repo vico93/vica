@@ -1,8 +1,8 @@
 /*
 ** caminho: src/events/messageCreate.js
-** últimaMod: 2026-04-19 03:15
+** últimaMod: 2026-12-22 21:27
 ** autor: Vico
-** colaboração: Grok Code (Fast), ChatGPT (GPT-5)
+** colaboração: Grok Code (Fast), ChatGPT (GPT-5), GPT-6.3 Astra
 */
 
 /*
@@ -15,23 +15,11 @@
 */
 
 const { PermissionsBitField } = require('discord.js');
-const config = require('../core/config');
 const oai = require('../ai/oai_interface');
 const database = require('../core/database');
-const tagParser = require('../discord/tagParser');
-const channelContext = require('../discord/channel_context');
 const { processAliases } = require('../discord/aliasProcessor');
-const {
-  isImageAttachment,
-  isAudioAttachment,
-  isPdfAttachment,
-  isTextAttachment,
-  getFirstAttachmentByPredicate,
-  buildAttachmentHint
-} = require('../discord/message_attachments');
-const { isVideoAttachment, extractFirstFrameFromVideo } = require('../discord/video_frame');
-const { getOpenThreadForMessage } = require('../discord/threads');
-const { sendChunkedReply } = require('../discord/replies');
+const { sendChunkedReply, silentMentions } = require('../discord/replies');
+const { canReadHistory, fetchReply, isAiChannelBlocked } = require('../discord/chat_context');
 
 /* ----------------------------------------------------------
    Cooldown local em memória (guildId:userId -> timestamp)
@@ -64,7 +52,7 @@ module.exports = {
   name: 'messageCreate',
   async execute(message, client) {
     // Ignora bots e mensagens em DM
-    if ((message.author.bot && message.author.id !== client.user.id) || !message.guild) return;
+    if (message.author.bot || !message.guild || !message.member) return;
 
     const guildId = message.guild.id;
     const canalId = message.channel.id;
@@ -154,190 +142,44 @@ module.exports = {
       }
     }
 
-    /* ---------------- Histórico da IA ---------------- */
-    const contentPreview = channelContext.cleanPreview(message.content || '');
+    const isBlocked = channel => isAiChannelBlocked(channel, database.chatbotCanalNaBlacklist);
+    if (isBlocked(message.channel)) return;
+
+    // Keep IDs for the explicit range commands. Conversational history comes from Discord references.
     try {
-      database.inserirMensagem(
+        database.inserirMensagem(
         guildId,
         canalId,
         usuarioId,
         message.id,
-        message.createdTimestamp,
-        contentPreview || null
+        message.createdTimestamp
       );
     } catch (err) {
       console.error('[VICA][DB] Falha ao inserir mensagem:', err, '| ID:', message.id);
     }
 
-    /* ---------------- Atualização de contexto ativo do canal ---------------- */
-    try {
-      const settings = config.settings || {};
-      if (settings.channelContextEnabled !== false && contentPreview) {
-        const recentPreviews = database.buscarPreviewsCanalRecentes(guildId, canalId, settings.channelContextReevalEvery || 3);
-        await channelContext.updateChannelContext(guildId, canalId, recentPreviews);
-      }
-    } catch (ctxErr) {
-      console.warn('[VICA][CONTEXT] Falha ao atualizar contexto de canal:', ctxErr.message);
-    }
-
-    /* ---------------- Chatbot ---------------- */
-    if (database.chatbotCanalNaBlacklist(guildId, canalId)) return;
-
-    // Impede o bot de responder às suas próprias mensagens
-    if (message.author.id === client.user.id) return;
-
     const botId = client.user.id;
-    const mencionadoDireto = message.mentions.has(botId);
-    let respondeuBot = false;
-    let repliedMsg = null;
+    const mentionedBot = message.mentions.users.has(botId);
+    if (!mentionedBot && (!message.reference?.messageId ||
+      (message.mentions.repliedUser && message.mentions.repliedUser.id !== botId))) return;
 
-    if (message.reference?.messageId) {
-      try {
-        repliedMsg = await message.channel.messages.fetch(message.reference.messageId);
-        respondeuBot = repliedMsg.author.id === botId;
-      } catch {
-        // ignora erro de fetch
-      }
-    }
-
-    if (!mencionadoDireto && !respondeuBot) return;
-
-    let responseChannel = message.channel;
-    if (repliedMsg && !message.channel.isThread?.()) {
-      const openThread = await getOpenThreadForMessage(repliedMsg);
-      if (openThread) {
-        responseChannel = openThread;
-      }
-    }
-    const responseChannelId = responseChannel.id;
-
+    let repliedTo = null;
+    const responseChannel = message.channel;
     try {
-      await responseChannel.sendTyping();
+      if (message.reference?.messageId && await canReadHistory(message.channel, message.member)) repliedTo = await fetchReply(message);
+      if (!mentionedBot && repliedTo?.author.id !== botId) return;
 
-      // Buscar contexto da mensagem respondida se for resposta ao bot
-      let repliedContext = '';
-      let repliedBotImageUrl = null;
-      if (respondeuBot && repliedMsg) {
-        const repliedText = (repliedMsg.content || '').trim();
-        repliedContext = repliedText
-          ? `Contexto da pergunta anterior do bot: "${repliedText}"\n`
-          : 'Contexto da pergunta anterior do bot: [mensagem sem texto]\n';
-
-        const repliedImageAttachment = getFirstAttachmentByPredicate(repliedMsg, isImageAttachment);
-        if (repliedImageAttachment?.url) {
-          repliedBotImageUrl = repliedImageAttachment.url;
-          repliedContext += 'A mensagem anterior do bot contem uma imagem anexada.\n';
-        }
-      }
-
-      // Parse message for tags and extract memories before AI processing
-      const parsedContent = tagParser.parseTags(message.content);
-
-      let prompt = repliedContext + parsedContent.cleanedMessage.replace(/<@!?\d+>/g, '').trim();
-      let imageUrl = null;
-      let imageDataUrl = null;
-
-      const userImageAttachment = getFirstAttachmentByPredicate(message, isImageAttachment);
-      const userVideoAttachment = getFirstAttachmentByPredicate(message, isVideoAttachment);
-      const userAudioAttachment = getFirstAttachmentByPredicate(message, isAudioAttachment);
-      const userPdfAttachment = getFirstAttachmentByPredicate(message, isPdfAttachment);
-      const userTextAttachment = getFirstAttachmentByPredicate(message, isTextAttachment);
-
-      if (userImageAttachment?.url) {
-        imageUrl = userImageAttachment.url;
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'image',
-          url: userImageAttachment.url,
-          name: userImageAttachment.name,
-          content_type: userImageAttachment.contentType,
-          size_bytes: userImageAttachment.size
-        });
-      } else if (userVideoAttachment?.url) {
-        imageDataUrl = await extractFirstFrameFromVideo(userVideoAttachment.url);
-        if (imageDataUrl) {
-          prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-            type: 'image',
-            attachment_id: 'video_frame',
-            name: `${userVideoAttachment.name || 'video'}.first-frame.png`,
-            source: 'video_first_frame'
-          });
-        }
-      } else if (repliedBotImageUrl) {
-        imageUrl = repliedBotImageUrl;
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'image',
-          url: repliedBotImageUrl,
-          source: 'replied_bot_image'
-        });
-      }
-
-      if (userAudioAttachment?.url) {
-        // Apenas notifica o prompt sobre o arquivo de áudio disponível
-        // A IA decidirá se deve chamar a tool 'audio_transcription'
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'audio',
-          url: userAudioAttachment.url,
-          name: userAudioAttachment.name,
-          content_type: userAudioAttachment.contentType
-        });
-      }
-
-      if (userPdfAttachment?.url) {
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'pdf',
-          url: userPdfAttachment.url,
-          name: userPdfAttachment.name,
-          content_type: userPdfAttachment.contentType,
-          size_bytes: userPdfAttachment.size
-        });
-      }
-
-      if (userTextAttachment?.url) {
-        prompt = (prompt ? prompt + '\n' : '') + buildAttachmentHint({
-          type: 'text',
-          url: userTextAttachment.url,
-          name: userTextAttachment.name,
-          content_type: userTextAttachment.contentType,
-          size_bytes: userTextAttachment.size
-        });
-      }
-
-      // Add has_embed tag if message contains embeds
-      if (message.embeds?.length > 0) {
-        prompt = prompt ? `${prompt} [has_embed]` : '[has_embed]';
-      }
-
-      // Adicionar contexto do usuário para o prompt
-      const username = message.author.username;
-      const globalName = message.author.globalName || username;
-      const userId = message.author.id;
-      prompt = `${username}: ${prompt} [meta]user:${username}|globalname:${globalName}|id:${userId}[/meta]`;
-
-      if (!prompt) return;
-
-      const resposta = await oai.gerarRespostaContextual(
-        guildId, responseChannelId, usuarioId, message.client.user.id, prompt, imageUrl, responseChannel, message.id, usuarioId, imageDataUrl
-      );
-
-      await sendChunkedReply({ response: resposta, sourceMessage: message, responseChannel });
+      await responseChannel.sendTyping().catch(() => {});
+      const response = await oai.gerarRespostaContextual({ source: message, requester: message.author,
+        requesterMember: message.member, replyChannel: responseChannel, repliedTo });
+      if (response != null) await sendChunkedReply({ response, sourceMessage: message, responseChannel });
     } catch (err) {
-      console.error('[VICA][CHATBOT] Falha ao responder:', err);
-
-      const apiErrorCode = err?.error?.code;
-      const apiErrorMessage = err?.error?.message;
-      const httpStatus = err?.status;
-
-      let userMessage;
-      if (apiErrorCode && apiErrorMessage) {
-        userMessage = `<:red_cross:1415557583191801906> Erro __${httpStatus || ''}__ (cód. API **${apiErrorCode}**): *${apiErrorMessage}*`;
-      } else {
-        userMessage = 'Deu um tilt aqui nos meus circuitos, não consegui processar sua mensagem. 😢';
-      }
-
-      if (responseChannel.id === message.channel.id) {
-        await message.reply({ content: userMessage, failIfNotExists: false });
-      } else {
-        await responseChannel.send(userMessage);
+      console.error('[VICA][CHATBOT] Falha ao responder:', err.code || err.name);
+      if (!isBlocked(message.channel) && !isBlocked(responseChannel)) {
+        const content = 'Deu um tilt aqui nos meus circuitos. Tenta de novo em seguida. 😢';
+        const payload = { content, allowedMentions: silentMentions };
+        await message.reply({ ...payload, failIfNotExists: false })
+          .catch(error => console.warn('[VICA][CHATBOT] Falha ao enviar aviso:', error.code || error.name));
       }
     }
   }

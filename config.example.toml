@@ -1,3 +1,4 @@
+# Collaboration: GPT-6.3 Astra
 # Configurações do bot no Discord
 [discord]
 # Token do bot no portal do Discord Developer
@@ -5,7 +6,7 @@ token = "SEU_DISCORD_BOT_TOKEN"
 # Application ID / Client ID do bot; mantenha como string
 client_id = "SEU_CLIENT_ID"
 
-# Provider principal usado pelo bot e como fallback das tools
+# Provedor usado pelas funções de texto e visão da Vica
 [ai_provider]
 # Endpoint base compatível com OpenAI, normalmente terminando em /v1
 base_url = "https://example.com/v1"
@@ -15,31 +16,25 @@ base_url = "https://example.com/v1"
 api_key = "SUA_API_KEY"
 # Modelo principal de chat/texto
 model = "glm-5"
-# Modelo leve para tarefas auxiliares (classificação, extração, resumo curto)
-light_model = "qwen-turbo"
+# API format for chat: use "responses" only with an endpoint/model that supports it.
+# Vica supplies its own history and sets store=false when using Responses.
+api = "chat_completions"
 
 # Headers HTTP extras enviados em toda requisição ao provider (opcional)
 # Útil para identificação em dashboards, ex: OpenRouter
 [ai_provider.headers]
 # X-OpenRouter-Title = "Vica"
 
-# Ferramentas com modelo próprio (ex: transcrição ou geração de imagem)
-# podem definir runtime.model em data/tools.json.
-# Se runtime.base_url ou runtime.api_key forem omitidos, usam [ai_provider].
-
 [ai_settings]
 # Envia o system prompt junto nas requisições de chat
 send_system_prompt = true
 # Quantidade máxima de retentativas para falhas transitórias
 retries = 3
-# Delay inicial entre retentativas, em milissegundos
-initial_delay_ms = 1000
-# Quantidade máxima de mensagens recentes usadas como contexto
+# Quantidade de respostas encadeadas, até 8 (0 = só mensagem atual e abertura da thread)
 historyLimit = 8
 # Idade máxima do histórico em minutos (0 = sem limite)
 historyMaxAge = 480
-# Usado como max_tokens de saída quando maxTokens não é definido.
-# Não é um orçamento de contexto: não há poda local do prompt.
+# Limite de tokens de saída quando maxTokens não é definido.
 budgetTokenLimit = 6000
 # Intervalo mínimo por usuário entre respostas da IA, em ms
 rate_limit_ms = 5000
@@ -47,21 +42,15 @@ rate_limit_ms = 5000
 # Cada turno pode conter múltiplas ferramentas. O modelo recebe os resultados e pode solicitar novas.
 # Aumente se o bot precisar encadear mais operações; reduza se ele ficar preso em loops de ferramentas.
 maxToolTurns = 8
+# Total tool calls and elapsed time allowed for one AI request.
+max_tool_calls = 6
+request_timeout_ms = 45000
 # Número máximo de chamadas de busca/fetch web por resposta.
 # Ajuda a evitar loops e gasto excessivo quando ferramentas de busca retornam resultados insuficientes.
 max_search_calls_per_response = 5
 # Timeout para chamadas de ferramentas MCP (em milissegundos).
 # Se uma ferramenta MCP demorar mais que isso, ela será cancelada.
 mcpToolTimeoutMs = 60000
-# Ativa injeção automática de contexto de canal/tópico no prompt
-channelContextEnabled = true
-# Tempo de inatividade para expirar contexto de canal (minutos)
-channelContextTtlMinutes = 30
-# Tamanho máximo do snapshot injetado (caracteres)
-channelContextMaxChars = 400
-# A cada quantas mensagens forçar reavaliação do contexto
-channelContextReevalEvery = 3
-# Estratégia de contagem de tokens foi removida. O OpenRouter Free tem limite de 200.000 tokens.
 
 [ai_tools]
 # Habilita ou desabilita o uso de tools/function calling
